@@ -41,7 +41,7 @@ Mutsumi 当前是以 Windows 为唯一发布平台设计的 Tauri 2 桌面应用
 | CPU 架构 | 首发同时支持 `arm64` 与 `x86_64` | 优先产出 universal 包；若第三方依赖阻塞，再拆成双包 |
 | 分发方式 | 签名并 notarize 的 DMG | 暂不进入 Mac App Store |
 | Dock 行为 | 常驻 Dock，同时保留菜单栏/托盘入口 | 需在真机确认隐藏、聚焦和设置窗口行为 |
-| 媒体能力 | 公开 API 优先，首版允许显式降级 | 不采用私有 `MediaRemote` 作为生产依赖 |
+| 媒体能力 | 公开 API 优先，首版允许显式降级 | ~~不采用私有 `MediaRemote` 作为生产依赖~~（2026-11-17 起由“收尾计划”M1 取代：采用 `MediaRemote`，见 [`MACOS-MEDIA-SPIKE.md`](MACOS-MEDIA-SPIKE.md) 第 7 节） |
 | 权限策略 | 默认最少权限，按功能请求 | 权限被拒绝时仍可使用桌宠核心功能 |
 
 ## 4. 当前代码审计
@@ -73,7 +73,7 @@ Mutsumi 当前是以 Windows 为唯一发布平台设计的 Tauri 2 桌面应用
   [`MACOS-MEDIA-SPIKE.md`](MACOS-MEDIA-SPIKE.md)。macOS 首版使用公开
   CoreAudio 输出设备 I/O 状态驱动音频活动动画，并明确标为 `degraded`；
   跨应用元数据/控制保持 `unavailable`，不采用私有 `MediaRemote` 或需要
-  系统音频捕获权限的振幅采样。
+  系统音频捕获权限的振幅采样。（2026-11-17 起由“收尾计划”M1 取代：采用 `MediaRemote`，见 [`MACOS-MEDIA-SPIKE.md`](MACOS-MEDIA-SPIKE.md) 第 7 节）。
 - Phase 4B 已通过 WKWebView 原生 `evaluateJavaScript` completion callback
   补齐正文深挖；脚本结果由 Rust 主动拉取，任意正文域没有加入 Tauri
   capability。Apple Silicon 真机 14 组 DuckDuckGo 中/日/英质量用例全部
@@ -116,7 +116,7 @@ Mutsumi 当前是以 Windows 为唯一发布平台设计的 Tauri 2 桌面应用
 | 模块 | 内容 | 状态 |
 | --- | --- | --- |
 | M0 | PR #18 的 `desktop-ci` 恢复全绿 | 已完成（2026-11-17） |
-| M1 | 媒体：MediaRemote spike → 实现（含降级）；系统音量/静音（CoreAudio）；About 能力清单与三语文案 | 未开始 |
+| M1 | 媒体：MediaRemote spike → 实现（含降级）；系统音量/静音（CoreAudio）；About 能力清单与三语文案 | 实现完成，待播放控制与播放器/设备手动矩阵 |
 | M2 | （可选）9.9.8 WebKit 崩溃排查；x86_64（Rosetta）成功升级补验 | 未开始 |
 | M3 | 窗口与生命周期真机矩阵：多显示器/缩放/负坐标、睡眠/锁屏/切换用户/热插拔、登录自启、单实例重聚焦 | 未开始 |
 | M4 | 未签名发布：ad-hoc 发布路径、发布契约调整、README 三语安装说明、下载安装与真实自动更新验收 | 未开始 |
@@ -163,6 +163,93 @@ smoke）。无需额外修复，锁文件即为完整修复。首次全绿是 ru
 [`44087331979`](https://github.com/yanhanruan/Mutsumi/actions/runs/44087331979)（`7fa555e`）；
 随后因本机未配置 git 身份，改写了最近 3 个提交的作者信息（内容不变）并强制推送，
 上面的 run 即改写后的复验。第 5 步收尾未执行，留待维护者决定。
+
+### M1：媒体与系统音量
+
+**现状**：Windows 端由 `media.rs` 通过 SMTC 提供曲目信息、播放控制、进度/拖动、多来源
+切换，并通过音频端点提供系统音量/静音；前端 `MusicBadge.vue` 已完整支持这些能力。
+macOS 端 `media_macos.rs` 全部返回 `unavailable`，`audio_macos.rs` 只提供 `degraded`
+的音频活动信号；`platform_capabilities.rs` 的能力状态在编译期写死。
+
+**技术路线**：采用开源的 `mediaremote-adapter`（ungive，BSD-3）：由系统自带、苹果签名的
+`/usr/bin/perl` 加载随 app 打包的 `MediaRemoteAdapter.framework`，以 JSON 行输出正在
+播放的信息（`stream`），并支持 `send`（播放/暂停/切歌等）与 `seek`。macOS 15.4 起
+MediaRemote 只对苹果签名进程开放，这是目前社区普遍使用的绕行方式，报告在 macOS 26
+上可用，也能看到浏览器内的播放。系统音量/静音不依赖它，走公开 CoreAudio
+（`kAudioDevicePropertyVolumeScalar` / `kAudioDevicePropertyMute`）。
+
+**与 Windows 的已知差异**（不追求对等，UI 按实际能力降级）：
+
+- MediaRemote 只暴露系统当前的一个“正在播放”来源，没有 SMTC 的多会话列表；来源
+  切换器在 macOS 上只显示当前来源或隐藏。
+- 没有逐来源的“能否切歌/能否拖动”标志，先按可用处理，命令被拒时回报错误。
+- 音量/静音是当前默认输出设备的系统级设置；设备不提供该属性（部分 HDMI/AirPlay）
+  时对应控件不可用。
+
+**步骤**：
+
+1. **Spike（可行性，结论须 review 后才进入实现）**：在本机（Apple Silicon，macOS
+   26.5.1，perl 5.34.1）验证：
+   - 构建 universal（arm64 + x86_64）的 adapter；本机没有 CMake，优先评估用
+     `xcrun clang` 的仓库内构建脚本，必要时再引入 CMake。
+   - `get` / `stream` / `send` / `seek` 对 Apple Music、Spotify、Chrome、Safari、
+     网易云音乐的读取与控制。
+   - 打进 app 后，从带隔离标记（quarantine）的 DMG 安装并“仍要打开”后，perl 能否
+     加载包内 ad-hoc 签名的 framework（Gatekeeper 可能拦截未公证的库）；若被拦，
+     评估启动时复制到应用数据目录等对策。
+   - x86_64（Rosetta 与 CI Intel）下的行为；以 macOS 13 为最低版本的可用性
+     （系统自带 perl 是否存在）。
+   - 引入方式：固定版本的源码 vendoring（附 LICENSE）对比 Rust crate `media-remote`。
+   - 产出写入 [`MACOS-MEDIA-SPIKE.md`](MACOS-MEDIA-SPIKE.md)，给出 go / no-go。
+2. **系统音量/静音**（与 spike 无关，可并行）：在 `audio_macos.rs` 现有 CoreAudio
+   绑定基础上实现读写与设备变化监听，`system_volume` 按设备属性动态报告
+   `available` / `unavailable`；接入现有 `media_set_volume` / `media_toggle_mute`。
+3. **媒体后端**（spike 通过后）：
+   - 新的 macOS 实现管理一个常驻的 adapter `stream` 子进程，解析 JSON 行并合成
+     `MediaSnapshot`（位置由 elapsed time + 时间戳 + 播放速率推算），沿用
+     `media-update` 事件。
+   - 播放控制、`media_seek`、±10 秒跳转、重播映射到 `send` / `seek`。
+   - 子进程异常退出时有限次重启；持续失败则回到 `unavailable`，不崩溃、不假装成功。
+   - 能力状态改为运行时：`media_metadata` / `media_transport` 按 adapter 实际状态
+     报告，变化时通知前端（前端目前只在启动时请求一次能力）。
+   - 打包：framework 与脚本作为 macOS 资源进入 app bundle，universal 构建与 CI 校验
+     同步更新。
+4. **前端与文案**：`MusicBadge.vue` 适配单来源；`usePlatformCapabilities` 支持能力
+   变化；About 能力清单更新；新增/变更文案提供 en / zh / ja。
+5. **文档**：改写第 9 节“不采用私有 `MediaRemote`”的勾选项与 `MACOS-MEDIA-SPIKE.md`
+   的结论，写明改变原因、风险、降级策略，以及每次 macOS 大版本需复测。
+
+**测试与验收**：
+
+- 自动化：adapter 输出解析与快照合成的 Rust 单测（固定样例）、命令映射单测、
+  音量能力判定单测；前端单来源与能力变化的 Vitest；现有 Windows 测试不回退。
+- 本机手动矩阵：上述 5 个播放器的曲目信息、进度、播放/暂停/切歌/拖动；内建扬声器、
+  耳机/蓝牙、外接显示器（HDMI）、AirPlay 的音量/静音；从 DMG 安装后的完整链路。
+- CI：三个 job 保持通过（推送集中进行，避免频繁触发）。
+
+**完成标准**：macOS 上能显示并控制主流播放器（含浏览器）的当前曲目，系统音量/静音在
+支持的设备上可用；adapter 不可用时界面干净降级；文档与三语文案同步；CI 全绿。
+
+**不在 M1 范围**：多来源切换的对等实现；专辑封面、歌词等 Windows 端也没有的新 UI；未签名发布流程
+（M4）。
+
+**进度（2026-11-17）**：
+
+- 第 1 步 spike 结论见 [`MACOS-MEDIA-SPIKE.md`](MACOS-MEDIA-SPIKE.md) 第 7 节；隔离标记对策选 A。
+- 第 2–5 步已实现：`system_volume_macos.rs`（CoreAudio 音量/静音，按设备动态降级）；
+  `media_macos.rs`（adapter 复制去标记、`stream` 子进程监管与重启上限、快照合成、
+  `send`/`seek` 命令、退出时结束子进程并在下次启动清理残留）；`build.rs` 以
+  `xcrun clang` 构建 universal framework 到 `gen/mediaremote/`，经
+  `tauri.macos.conf.json` 打进 `Contents/Frameworks`（脚本与 LICENSE 在
+  `Resources/mediaremote`）；能力状态改为运行时并通过
+  `platform-capabilities-changed` 通知前端；音乐面板按 `systemVolume` 隐藏音量控件；
+  About 的完整控制器文案改为不含 “Windows SMTC” 的平台中性表述（en/zh/ja）。
+- 验证：Rust 360 通过（新增 12）、前端 393 通过、类型检查、发布契约 99 通过、Intel 目标
+  编译检查通过；debug app bundle 中 framework 签名有效、符号链接完整；端到端：包内
+  framework 带隔离标记时，启动后副本无标记、`stream` 正常运行，正常退出后子进程与
+  pid 文件均被清理；音量只读冒烟读到本机默认输出设备。
+- 待完成：`send`/`seek` 实际控制与 5 个播放器矩阵（需要有音乐播放）；音量写入与
+  多种输出设备；Windows 端由 CI 验证。
 
 ## 5. 总体技术方案
 
@@ -247,7 +334,9 @@ src-tauri/src/platform/
 1. 透明桌宠允许一个严格限定的例外：仅启用 Tauri/Wry 为透明
    `WKWebView` 使用的 `macos-private-api`，仅用于官网/GitHub 直分发版本；
    不扩大到其他系统集成，也不以此版本申请 Mac App Store 上架。
-2. 不为了音乐控制引入 `MediaRemote` 等私有 Apple API。
+2. ~~不为了音乐控制引入 `MediaRemote` 等私有 Apple API。~~2026-11-17 起改为：音乐控制经随包的
+   `mediaremote-adapter` 使用 `MediaRemote`，只用于 now-playing 读取与播放控制，失败时降级为
+   `unavailable`；其他系统集成仍只用公开 API。
 3. 不扩大任意远程网页的 Tauri IPC 权限。
 4. 麦克风、辅助功能、屏幕与系统音频等权限按需申请；拒绝授权不能阻止应用启动。
 5. API Key 继续只写入系统凭据存储，macOS 使用 Keychain。
@@ -353,7 +442,7 @@ Apple Silicon Dock/LaunchServices 记录（2026-08-21）：
 - 首选：公开 API，可靠且无需过度权限。
 - 次选：保留音频活动动画，媒体元数据和控制显式降级。
 - MVP fallback：隐藏音乐控制器相关入口，但不影响其他功能。
-- 排除：依赖私有 `MediaRemote` 框架发布生产版本。
+- ~~排除：依赖私有 `MediaRemote` 框架发布生产版本。~~（2026-11-17 起由“收尾计划”M1 取代：采用 `MediaRemote`，见 [`MACOS-MEDIA-SPIKE.md`](MACOS-MEDIA-SPIKE.md) 第 7 节）
 
 #### 4B. 联网搜索
 
@@ -560,9 +649,11 @@ Apple Silicon WKWebView 真机记录（2026-08-21）：
 
 - [x] 最低系统版本采用 macOS 13。
 - [x] 首发同时支持 Apple Silicon 与 Intel，产出 universal 包。
-- [x] 首个 macOS MVP 的媒体元数据、播放控制与系统音量明确不可用；音频活动仅为
-      degraded，且不采用私有 `MediaRemote`。
-- [x] 除 Tauri/Wry 透明窗口所需的限定例外外，系统集成只使用公开 Apple API；媒体能力继续禁止私有框架。
+- [x] ~~首个 macOS MVP 的媒体元数据、播放控制与系统音量明确不可用；音频活动仅为
+      degraded，且不采用私有 `MediaRemote`。~~ 2026-11-17 维护者改为：媒体元数据与播放控制
+      经 `MediaRemote`（随包 adapter）提供，失败时降级；系统音量/静音经公开 CoreAudio 提供。
+- [x] 除 Tauri/Wry 透明窗口所需的限定例外，以及上一条的 `MediaRemote` 外，系统集成只使用
+      公开 Apple API。
 - [x] Dock 图标常驻，同时保留菜单栏图标。
 - [ ] 是否按 Phase 1 → 2 → 3 → 4 → 5 → 6 的顺序实施。
 - [x] 首版通过 GitHub Releases 分发签名/notarized DMG，不进入 Mac App Store。

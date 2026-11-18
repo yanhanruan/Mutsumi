@@ -14,6 +14,7 @@ dist-ssr/
 src-tauri/target/
 src-tauri/WixTools/
 src-tauri/gen/schemas/
+src-tauri/gen/mediaremote/
 
 # IDE
 .vscode/*

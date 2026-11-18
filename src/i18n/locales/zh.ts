@@ -33,7 +33,7 @@ export const zh: Translations = {
   aboutCompanionFeature:  '👻 无感陪伴，透明区域穿透点击，可拖拽到屏幕任意位置',
   aboutAudioActivityFeature: '🎧 全局音频感知，播放音乐时自动戴上耳机跟节奏晃动',
   aboutAudioActivityDegradedFeature: '🎧 根据输出设备 I/O 估算音频活动',
-  aboutMediaControllerFeature: '🎵 迷你音乐控制器，基于 Windows SMTC 控制播放应用',
+  aboutMediaControllerFeature: '🎵 迷你音乐控制器，显示并控制正在播放的应用（音乐播放器、浏览器等）',
   aboutMediaControllerDegradedFeature: '🎵 根据平台能力提供有限的媒体信息或控制',
   aboutFeaturesList:      [
     '🍅 番茄钟专注计时 & 实时天气显示',

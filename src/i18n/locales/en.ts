@@ -33,7 +33,7 @@ export const en: Translations = {
   aboutCompanionFeature:  '👻 Always-on-top with click-through transparency, drag anywhere on screen',
   aboutAudioActivityFeature: '🎧 Automatic audio awareness — headphones on when music plays',
   aboutAudioActivityDegradedFeature: '🎧 Audio activity awareness estimated from output-device I/O',
-  aboutMediaControllerFeature: '🎵 Mini music controller via Windows SMTC for supported media apps',
+  aboutMediaControllerFeature: '🎵 Mini music controller for whatever is playing (music players, browsers, …)',
   aboutMediaControllerDegradedFeature: '🎵 Limited media information or controls, based on platform support',
   aboutFeaturesList:      [
     '🍅 Pomodoro focus timer & real-time weather display',

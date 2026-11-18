@@ -33,7 +33,7 @@ export const ja: Translations = {
   aboutCompanionFeature:  '👻 常に最前面表示、透明部分はクリックスルー、画面上の好きな場所へドラッグ可能',
   aboutAudioActivityFeature: '🎧 音楽再生を自動感知してヘッドホン姿に切り替え',
   aboutAudioActivityDegradedFeature: '🎧 出力デバイスの I/O からオーディオ動作を推定',
-  aboutMediaControllerFeature: '🎵 Windows SMTC 対応のミニ音楽コントローラー',
+  aboutMediaControllerFeature: '🎵 再生中のアプリ（音楽プレーヤーやブラウザなど）を操作できるミニ音楽コントローラー',
   aboutMediaControllerDegradedFeature: '🎵 プラットフォームの対応範囲に応じた限定的なメディア情報または操作',
   aboutFeaturesList:      [
     '🍅 ポモドーロタイマー & リアルタイム天気表示',

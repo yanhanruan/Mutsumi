@@ -41,6 +41,9 @@ mod update_window;
 mod weather;
 mod window_ops;
 mod sys_state;
+#[cfg(target_os = "macos")]
+#[path = "system_volume_macos.rs"]
+mod system_volume;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -239,8 +242,9 @@ pub fn run() {
         audio::spawn(app.handle().clone(), stop_flag);
       }
 
-      // Media transport controller (Windows SMTC now-playing + transport).
-      #[cfg(windows)]
+      // Media transport controller: Windows SMTC, or on macOS the bundled
+      // MediaRemote adapter (degrades to `unavailable` when it cannot load).
+      #[cfg(any(windows, target_os = "macos"))]
       {
         let media_stop_flag = Arc::new(AtomicBool::new(false));
         let _ = &media_stop_flag;
@@ -293,6 +297,11 @@ pub fn run() {
     .build(tauri::generate_context!())
     .expect("error while building tauri application")
     .run(|app, event| {
+      // Stop the macOS media adapter's long-lived stream child with the app.
+      #[cfg(target_os = "macos")]
+      if matches!(event, tauri::RunEvent::Exit) {
+        media::shutdown();
+      }
       #[cfg(target_os = "macos")]
       if let tauri::RunEvent::Reopen {
         has_visible_windows,

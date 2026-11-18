@@ -60,9 +60,14 @@ fn current() -> PlatformCapabilities {
         // Public CoreAudio reports default-output I/O, not sample amplitude;
         // silent-but-open streams can therefore keep the signal active.
         audio_activity: Degraded,
-        media_metadata: Unavailable,
-        media_transport: Unavailable,
-        system_volume: Unavailable,
+        // Runtime state: the bundled MediaRemote adapter is staged and must
+        // stream before media is offered; it drops to unavailable for good if
+        // it cannot load (see media_macos.rs).
+        media_metadata: media_status(),
+        media_transport: media_status(),
+        // Depends on the current default output device (HDMI/AirPlay sinks
+        // often expose no volume), re-evaluated on every request.
+        system_volume: if crate::system_volume::volume_available() { Available } else { Unavailable },
         // CoreGraphics supplies system-wide input idle time; IOKit supplies
         // aggregate PreventUserIdleDisplaySleep power-assertion state.
         idle_detection: Available,
@@ -76,6 +81,23 @@ fn current() -> PlatformCapabilities {
         // diskutil plists supply GPU and physical-drive details.
         hardware_details: Available,
         reveal_in_folder: Available,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn media_status() -> CapabilityStatus {
+    media_capability(crate::media::adapter_status())
+}
+
+/// Until the adapter has produced its first line it is not offered: a control
+/// must never be rendered on top of a backend that cannot act yet.
+#[cfg(target_os = "macos")]
+fn media_capability(status: crate::media::AdapterStatus) -> CapabilityStatus {
+    match status {
+        crate::media::AdapterStatus::Available => CapabilityStatus::Available,
+        crate::media::AdapterStatus::Starting | crate::media::AdapterStatus::Unavailable => {
+            CapabilityStatus::Unavailable
+        }
     }
 }
 
@@ -125,5 +147,14 @@ mod tests {
         assert_eq!(capabilities.deep_web_search, CapabilityStatus::Available);
         assert_eq!(capabilities.hardware_details, CapabilityStatus::Available);
         assert_eq!(capabilities.reveal_in_folder, CapabilityStatus::Available);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_media_is_offered_only_once_the_adapter_streams() {
+        use crate::media::AdapterStatus;
+        assert_eq!(media_capability(AdapterStatus::Starting), CapabilityStatus::Unavailable);
+        assert_eq!(media_capability(AdapterStatus::Available), CapabilityStatus::Available);
+        assert_eq!(media_capability(AdapterStatus::Unavailable), CapabilityStatus::Unavailable);
     }
 }

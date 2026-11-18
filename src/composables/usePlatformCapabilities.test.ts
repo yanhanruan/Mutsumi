@@ -31,6 +31,7 @@ async function freshComposable(result: () => Promise<PlatformCapabilities>) {
 
 beforeEach(() => {
   vi.resetModules()
+  vi.doUnmock('@tauri-apps/api/event')
 })
 
 describe('usePlatformCapabilities', () => {
@@ -83,5 +84,54 @@ describe('usePlatformCapabilities', () => {
     const { first, second, invoke } = await freshComposable(() => Promise.resolve(macCapabilities))
     expect(invoke).toHaveBeenCalledTimes(1)
     expect(first.capabilities).toBe(second.capabilities)
+  })
+
+  it('hides volume controls only when system volume is explicitly unavailable', async () => {
+    const { first } = await freshComposable(() => Promise.resolve(macCapabilities))
+    expect(first.systemVolumeAvailable.value).toBe(false)
+    const available = { ...macCapabilities, systemVolume: 'available' as const }
+    const { first: next } = await freshComposable(() => Promise.resolve(available))
+    expect(next.systemVolumeAvailable.value).toBe(true)
+  })
+
+  it('re-reads the contract when the backend reports a capability change', async () => {
+    let onChanged: (() => void) | undefined
+    vi.doMock('@tauri-apps/api/event', () => ({
+      listen: vi.fn((event: string, handler: () => void) => {
+        expect(event).toBe('platform-capabilities-changed')
+        onChanged = handler
+        return Promise.resolve(() => {})
+      }),
+    }))
+    let current = macCapabilities
+    const { first, invoke } = await freshComposable(() => Promise.resolve(current))
+    expect(first.musicPanelAvailable.value).toBe(false)
+
+    current = { ...macCapabilities, mediaMetadata: 'available', mediaTransport: 'available' }
+    onChanged?.()
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(invoke).toHaveBeenCalledTimes(2)
+    expect(first.musicPanelAvailable.value).toBe(true)
+  })
+
+  it('keeps the last known contract when a refresh fails', async () => {
+    let onChanged: (() => void) | undefined
+    vi.doMock('@tauri-apps/api/event', () => ({
+      listen: vi.fn((_event: string, handler: () => void) => {
+        onChanged = handler
+        return Promise.resolve(() => {})
+      }),
+    }))
+    let fail = false
+    const { first } = await freshComposable(() =>
+      fail ? Promise.reject(new Error('IPC hiccup')) : Promise.resolve(macCapabilities))
+    fail = true
+    onChanged?.()
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(first.capabilities.value).toEqual(macCapabilities)
   })
 })
