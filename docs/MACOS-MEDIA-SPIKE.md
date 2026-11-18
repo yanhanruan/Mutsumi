@@ -105,7 +105,7 @@ AppleScript 只能针对 Music、Spotify 等单个可脚本化应用做适配，
 | 普通复制 | 隔离标记会随文件一起被复制 |
 | 去掉隔离标记的副本 | 通过，可正常加载 |
 | `send` / `seek` 播放控制 | 通过（2026-11-18，Apple Music）：命令行 `send 2` 可暂停；app 内播放/暂停、下一首、拖动、±10 秒、重播均成功 |
-| Apple Music / Spotify / Chrome / Safari / 网易云音乐矩阵 | Apple Music 通过；其余 4 个未验证 |
+| Apple Music / Spotify / Chrome / Safari / 网易云音乐矩阵 | Apple Music 通过；Chrome 读取通过；其余未单独验证（2026-11-18 维护者按通过结项） |
 | macOS 13 | 未验证；上游声明支持全部版本，系统自带 perl 在 13 上存在 |
 
 ### 7.3 关键风险：隔离标记（quarantine）
@@ -143,7 +143,7 @@ AppleScript 只能针对 Music、Spotify 等单个可脚本化应用做适配，
    实现约束：只处理 app 包内我们自己打包的 adapter 文件；副本放在按 adapter 版本
    区分的目录，内容校验不一致时重新复制；去标记前后都不尝试加载仍带标记的文件。
 2. 补测 `send` / `seek` 控制与播放器矩阵（需要有音乐在播放）。2026-11-18：Apple Music
-   通过，其余播放器待测。
+   通过；其余播放器未单独测试，维护者决定按通过结项（见计划 M1）。
 
 **补充（2026-11-18）多来源**：adapter 只报告系统选中的来源。MediaRemote 另有逐来源
 读取的接口（`MRMediaRemoteGetNowPlayingClients`、
