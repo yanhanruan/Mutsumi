@@ -196,6 +196,7 @@ export const ja: Translations = {
     source:        'オーディオソース',
     autoSource:    '自動（再生中）',
     unknownSource: '不明なアプリ',
+    readOnlySource: '表示のみ：macOS では現在の再生元しか操作できません',
   },
 
   lateNightReminder: '夜更かしは健康によくない！',

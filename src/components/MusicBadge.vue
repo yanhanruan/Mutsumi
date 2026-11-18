@@ -10,7 +10,9 @@
  * The backend (SMTC, src-tauri/src/media.rs) drives any app that integrates with
  * Windows media controls — Spotify, browsers, 网易云音乐, etc. The progress bar
  * is interpolated from a local clock between ~1 Hz backend updates so it ticks
- * smoothly.
+ * smoothly. On macOS (MediaRemote, media_macos.rs) every source can be read but
+ * only the one the system elected can be controlled, so the backend marks any
+ * other shown source `read_only`.
  */
 import { onMounted, onUnmounted, ref, computed, watch, nextTick } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -28,6 +30,8 @@ import speakersAnim from '../assets/speakers.json'
 
 interface SessionInfo {
   id:      string
+  /** App display name from the backend (macOS only). */
+  name?:   string
   title:   string
   artist:  string
   playing: boolean
@@ -49,6 +53,9 @@ interface MediaSnapshot {
   volume:      number
   app_id:      string
   sessions:    SessionInfo[]
+  /** macOS: the shown source is not the system's current one, so it can be
+   *  viewed but not controlled. Absent on Windows. */
+  read_only?:  boolean
 }
 
 const { t } = useI18n()
@@ -84,7 +91,8 @@ const draggingSeek = ref(false)
 
 // Source switcher: when several apps each hold a media session, the user can pin
 // which one the controller targets (so a paused source can be resumed instead of
-// the controller auto-jumping to whatever else is playing).
+// the controller auto-jumping to whatever else is playing). On macOS a pinned
+// source other than the system's current one is shown read-only.
 const showSources = ref(false)
 // Local echo of the pin so the menu can highlight "Auto" vs a specific source
 // without waiting for the next backend poll. '' means auto-follow.
@@ -121,6 +129,11 @@ const canNext = computed(() => hasSession.value && (data.value?.can_next ?? fals
 // replay). Some apps integrate play/pause/next but bind no seek handler, so
 // these controls would be silently rejected — grey them out instead.
 const canSeek = computed(() => hasSession.value && (data.value?.can_seek ?? false) && duration.value > 0)
+// macOS only: a source other than the system's current one is view-only, so
+// the transport buttons give way to an explanation and the progress bar is
+// shown without seeking.
+const readOnly = computed(() => hasSession.value && (data.value?.read_only ?? false))
+const showProgress = computed(() => canSeek.value || (readOnly.value && duration.value > 0))
 
 const sessions    = computed<SessionInfo[]>(() => data.value?.sessions ?? [])
 const multiSource = computed(() => sessions.value.length > 1)
@@ -158,7 +171,8 @@ const SOURCE_NAMES: ReadonlyArray<readonly [string, string]> = [
   ['music.ui',   'Groove'],
   ['bilibili',   'bilibili'],
 ]
-function sourceName(id: string): string {
+function sourceName(id: string, name?: string): string {
+  if (name?.trim()) return name.trim()
   if (!id) return t.value.music.unknownSource
   const lc = id.toLowerCase()
   for (const [needle, name] of SOURCE_NAMES) {
@@ -398,7 +412,7 @@ onUnmounted(() => {
               >
                 <span class="src-dot" :class="{ on: se.playing }" />
                 <span class="src-text">
-                  <span class="src-app">{{ sourceName(se.id) }}</span>
+                  <span class="src-app">{{ sourceName(se.id, se.name) }}</span>
                   <span v-if="se.title || se.artist" class="src-track">{{ se.title || se.artist }}</span>
                 </span>
               </button>
@@ -412,19 +426,20 @@ onUnmounted(() => {
         <!-- Progress bar + time readout only for seekable sources. Sources that
              expose no position handler (e.g. 网易云音乐) report no timeline at
              all, so the bar would be dead and the duration stuck at 0:00 — hide
-             both and fall back to a simple controller. -->
-        <template v-if="canSeek">
+             both and fall back to a simple controller. A read-only macOS source
+             with a timeline shows the bar without seeking. -->
+        <template v-if="showProgress">
           <div
             ref="progressEl"
-            class="progress seekable"
-            :class="{ dragging: draggingSeek }"
+            class="progress"
+            :class="{ seekable: canSeek, dragging: draggingSeek }"
             @pointerdown.stop="onSeekDown"
             @pointermove="onSeekMove"
             @pointerup="onSeekUp"
             @pointercancel="onSeekUp"
           >
             <div class="bar" :style="{ width: pct + '%' }" />
-            <div class="seek-thumb" :style="{ left: pct + '%' }" />
+            <div v-if="canSeek" class="seek-thumb" :style="{ left: pct + '%' }" />
           </div>
           <div class="times">
             <span>{{ fmt(displayMs) }}</span>
@@ -432,8 +447,10 @@ onUnmounted(() => {
           </div>
         </template>
         <div class="controls">
-          <!-- Primary transport -->
-          <div class="ctrl-row">
+          <!-- Primary transport. A read-only macOS source has no transport at
+               all, so the row is dropped instead of shown greyed out (which
+               also keeps the panel inside the small pet window). -->
+          <div v-if="!readOnly" class="ctrl-row">
             <button class="ctrl" :data-tip="t.music.prev" :aria-label="t.music.prev" :disabled="!canPrev" @click.stop="prev">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h2.2v12H6z"/><path d="M19 6v12l-9-6z"/></svg>
             </button>
@@ -444,27 +461,31 @@ onUnmounted(() => {
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.8 6H18v12h-2.2z"/><path d="M5 6v12l9-6z"/></svg>
             </button>
           </div>
-          <!-- Secondary: replay + mute (with a vertical volume popup on hover) -->
-          <div class="ctrl-row">
-            <button class="ctrl small" :data-tip="t.music.replay" :aria-label="t.music.replay" :disabled="!canSeek" @click.stop="replay">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/></svg>
-            </button>
-            <!-- Seek back 10 s (counter-clockwise ring surrounding "10") -->
-            <button class="ctrl small" :data-tip="t.music.skipBack" :aria-label="t.music.skipBack" :disabled="!canSeek" @click.stop="skipBack">
-              <svg class="ic-seek" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
-                <path d="M3 3v5h5"/>
-                <text x="12" y="15.7" text-anchor="middle" font-size="10.5" font-weight="700" fill="currentColor" stroke="none">10</text>
-              </svg>
-            </button>
-            <!-- Seek forward 10 s (clockwise ring surrounding "10") -->
-            <button class="ctrl small" :data-tip="t.music.skipForward" :aria-label="t.music.skipForward" :disabled="!canSeek" @click.stop="skipForward">
-              <svg class="ic-seek" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M21 12a9 9 0 1 1-9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>
-                <path d="M21 3v5h-5"/>
-                <text x="12" y="15.7" text-anchor="middle" font-size="10.5" font-weight="700" fill="currentColor" stroke="none">10</text>
-              </svg>
-            </button>
+          <!-- Secondary: replay + mute (with a vertical volume popup on hover).
+               Read-only: the explanation takes the seek buttons' place. -->
+          <div class="ctrl-row" :class="{ 'read-only-row': readOnly }">
+            <span v-if="readOnly" class="read-only-hint">{{ t.music.readOnlySource }}</span>
+            <template v-else>
+              <button class="ctrl small" :data-tip="t.music.replay" :aria-label="t.music.replay" :disabled="!canSeek" @click.stop="replay">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/></svg>
+              </button>
+              <!-- Seek back 10 s (counter-clockwise ring surrounding "10") -->
+              <button class="ctrl small" :data-tip="t.music.skipBack" :aria-label="t.music.skipBack" :disabled="!canSeek" @click.stop="skipBack">
+                <svg class="ic-seek" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+                  <path d="M3 3v5h5"/>
+                  <text x="12" y="15.7" text-anchor="middle" font-size="10.5" font-weight="700" fill="currentColor" stroke="none">10</text>
+                </svg>
+              </button>
+              <!-- Seek forward 10 s (clockwise ring surrounding "10") -->
+              <button class="ctrl small" :data-tip="t.music.skipForward" :aria-label="t.music.skipForward" :disabled="!canSeek" @click.stop="skipForward">
+                <svg class="ic-seek" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>
+                  <path d="M21 3v5h-5"/>
+                  <text x="12" y="15.7" text-anchor="middle" font-size="10.5" font-weight="700" fill="currentColor" stroke="none">10</text>
+                </svg>
+              </button>
+            </template>
             <div class="vol-control">
               <!-- Vertical volume slider, shown only while hovering the mute button.
                    Suppressed entirely when no session is active — nothing to set —
@@ -712,6 +733,13 @@ onUnmounted(() => {
 /* ── Controls ────────────────────────────────────────────────────── */
 .controls { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .ctrl-row { display: flex; align-items: center; justify-content: center; gap: 12px; }
+/* Read-only source: explanation on the left, mute (still usable) on the right. */
+.ctrl-row.read-only-row { align-self: stretch; justify-content: space-between; gap: 8px; }
+.read-only-hint {
+  flex: 1; min-width: 0;
+  font-family: system-ui, "Segoe UI", "Noto Sans SC", "Noto Sans JP", sans-serif;
+  font-size: 9px; line-height: 1.35; color: rgba(42, 74, 42, 0.6);
+}
 /* Frosted circular buttons — same language as the tarot controls (.ctrl). */
 .ctrl {
   position: relative;

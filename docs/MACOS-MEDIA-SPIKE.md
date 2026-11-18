@@ -144,3 +144,11 @@ AppleScript 只能针对 Music、Spotify 等单个可脚本化应用做适配，
    区分的目录，内容校验不一致时重新复制；去标记前后都不尝试加载仍带标记的文件。
 2. 补测 `send` / `seek` 控制与播放器矩阵（需要有音乐在播放）。2026-11-18：Apple Music
    通过，其余播放器待测。
+
+**补充（2026-11-18）多来源**：adapter 只报告系统选中的来源。MediaRemote 另有逐来源
+读取的接口（`MRMediaRemoteGetNowPlayingClients`、
+`MRMediaRemoteGetNowPlayingInfoForPlayer`、`MRMediaRemoteGetPlaybackStateForPlayer`），
+本机 macOS 26.5.1 经 `/usr/bin/perl` 可用；但发给非选中来源的命令仍会送到选中的来源，
+唯一的定向办法（系统级 override）会残留并改道其他程序的命令，不采用。因此 macOS
+列出全部来源，只有选中的来源可控制，其余只读。实现见
+[`MACOS-ADAPTATION-PLAN.md`](MACOS-ADAPTATION-PLAN.md) 的“M1 补充：macOS 多来源”。

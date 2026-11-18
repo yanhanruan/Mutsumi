@@ -7,7 +7,7 @@
 //! samples are currently playing: a process may keep an output stream alive
 //! while silent (browsers, Electron apps and background tools routinely do,
 //! for hours), and the device may be muted. So whenever the MediaRemote
-//! adapter knows the now-playing source, that source must also report playback
+//! adapter is available, some now-playing source must also report playback
 //! before the pet reacts; only without the adapter does device I/O stand alone.
 //! Sound from apps that never publish now-playing info (games, calls) therefore
 //! does not count, and the platform capability reports this implementation as
@@ -164,7 +164,7 @@ fn output_io_active() -> Result<bool, CoreAudioError> {
     Ok(running != 0)
 }
 
-/// Device I/O gated by the now-playing source's playback state when known
+/// Device I/O gated by whether any now-playing source is playing, when known
 /// (`media_playing` is `None` without the MediaRemote adapter).
 fn activity(io_active: bool, media_playing: Option<bool>) -> bool {
     io_active && media_playing.unwrap_or(true)

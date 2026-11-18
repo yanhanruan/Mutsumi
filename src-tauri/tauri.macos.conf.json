@@ -4,6 +4,7 @@
     "targets": ["app", "dmg"],
     "resources": {
       "vendor/mediaremote-adapter/bin/mediaremote-adapter.pl": "mediaremote/mediaremote-adapter.pl",
+      "macos/media-sources.pl": "mediaremote/media-sources.pl",
       "vendor/mediaremote-adapter/LICENSE": "mediaremote/LICENSE"
     },
     "macOS": {

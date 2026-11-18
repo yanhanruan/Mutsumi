@@ -196,6 +196,7 @@ export const zh: Translations = {
     source:        '音频来源',
     autoSource:    '自动（活动）',
     unknownSource: '未知应用',
+    readOnlySource: '仅显示：macOS 只能控制系统当前的来源',
   },
 
   lateNightReminder: '都这么晚了，早点睡吧！',

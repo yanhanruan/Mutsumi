@@ -271,6 +271,7 @@ export interface Translations {
     source:        string   // source-switcher button tooltip / heading
     autoSource:    string   // "Auto" entry — follow the active source
     unknownSource: string   // fallback app name when the source app id is empty
+    readOnlySource: string  // macOS: the shown source can be viewed but not controlled
   }
 
   // ── Late-night reminder ─────────────────────────────────────────

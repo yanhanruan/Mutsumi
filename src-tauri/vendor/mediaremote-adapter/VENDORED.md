@@ -11,5 +11,10 @@ The upstream CMake build, test client, editor configs and scripts are omitted.
 `src-tauri/build.rs` compiles the sources with `xcrun clang` into a universal,
 ad-hoc signed `MediaRemoteAdapter.framework` on macOS hosts.
 
+The framework also contains Mutsumi's own code, which is not part of upstream:
+`src-tauri/macos/media_sources.m` (exports `mutsumi_media_sources`, a watcher
+that lists every now-playing source) is compiled into the same binary and run
+by `src-tauri/macos/media-sources.pl`. Neither file lives under this directory.
+
 To update: copy the same paths from a newer upstream commit, update the commit
 above, and re-run the macOS media checks in `docs/MACOS-MEDIA-SPIKE.md`.

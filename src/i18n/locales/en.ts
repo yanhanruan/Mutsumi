@@ -196,6 +196,7 @@ export const en: Translations = {
     source:        'Audio source',
     autoSource:    'Auto (active)',
     unknownSource: 'Unknown app',
+    readOnlySource: 'View only: macOS controls only the current source',
   },
 
   lateNightReminder: "You shouldn't stay up so late!",
