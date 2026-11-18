@@ -110,6 +110,14 @@ pub fn adapter_status() -> AdapterStatus {
     }
 }
 
+/// Whether the system's now-playing source reports playback, for the pet's
+/// audio-activity signal. `None` while the adapter is not available, so the
+/// caller falls back to its device-level signal.
+pub fn now_playing_active() -> Option<bool> {
+    (adapter_status() == AdapterStatus::Available)
+        .then(|| now_playing().lock().map(|np| np.as_ref().is_some_and(|np| np.playing)).unwrap_or(false))
+}
+
 fn set_status(app: &AppHandle, status: AdapterStatus) {
     let value = match status {
         AdapterStatus::Starting => 0,

@@ -104,8 +104,8 @@ AppleScript 只能针对 Music、Spotify 等单个可脚本化应用做适配，
 | 带隔离标记的 framework | **失败**：perl 报 “Failed to load framework”，`spctl` 评估为 rejected；失败后系统把隔离标记改写为已拦截状态 |
 | 普通复制 | 隔离标记会随文件一起被复制 |
 | 去掉隔离标记的副本 | 通过，可正常加载 |
-| `send` / `seek` 播放控制 | **未验证**：需要有播放器在播放，待维护者配合 |
-| Apple Music / Spotify / Chrome / Safari / 网易云音乐矩阵 | 未验证，同上 |
+| `send` / `seek` 播放控制 | 通过（2026-11-18，Apple Music）：命令行 `send 2` 可暂停；app 内播放/暂停、下一首、拖动、±10 秒、重播均成功 |
+| Apple Music / Spotify / Chrome / Safari / 网易云音乐矩阵 | Apple Music 通过；其余 4 个未验证 |
 | macOS 13 | 未验证；上游声明支持全部版本，系统自带 perl 在 13 上存在 |
 
 ### 7.3 关键风险：隔离标记（quarantine）
@@ -142,4 +142,5 @@ AppleScript 只能针对 Music、Spotify 等单个可脚本化应用做适配，
 1. ~~维护者决定隔离标记对策~~：2026-11-17 维护者选定 **A（运行时复制并去标记）**。
    实现约束：只处理 app 包内我们自己打包的 adapter 文件；副本放在按 adapter 版本
    区分的目录，内容校验不一致时重新复制；去标记前后都不尝试加载仍带标记的文件。
-2. 补测 `send` / `seek` 控制与播放器矩阵（需要有音乐在播放）。
+2. 补测 `send` / `seek` 控制与播放器矩阵（需要有音乐在播放）。2026-11-18：Apple Music
+   通过，其余播放器待测。

@@ -5,8 +5,13 @@
 //! available on the macOS 13 product baseline without a recording permission.
 //! That makes this a useful animation signal, but not proof that audible
 //! samples are currently playing: a process may keep an output stream alive
-//! while silent, and the device may be muted. The platform capability therefore
-//! reports this implementation as `degraded`, rather than Windows-equivalent.
+//! while silent (browsers, Electron apps and background tools routinely do,
+//! for hours), and the device may be muted. So whenever the MediaRemote
+//! adapter knows the now-playing source, that source must also report playback
+//! before the pet reacts; only without the adapter does device I/O stand alone.
+//! Sound from apps that never publish now-playing info (games, calls) therefore
+//! does not count, and the platform capability reports this implementation as
+//! `degraded`, rather than Windows-equivalent.
 
 use std::ffi::c_void;
 use std::fmt;
@@ -159,6 +164,12 @@ fn output_io_active() -> Result<bool, CoreAudioError> {
     Ok(running != 0)
 }
 
+/// Device I/O gated by the now-playing source's playback state when known
+/// (`media_playing` is `None` without the MediaRemote adapter).
+fn activity(io_active: bool, media_playing: Option<bool>) -> bool {
+    io_active && media_playing.unwrap_or(true)
+}
+
 // Mirrors the continuity semantics of the Windows adapter without moving or
 // changing Windows code in this macOS-only slice.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -241,7 +252,7 @@ pub fn spawn(app: AppHandle, stop_flag: Arc<AtomicBool>) {
                             consecutive_errors = 0;
                         }
 
-                        match tracker.observe(active) {
+                        match tracker.observe(activity(active, crate::media::now_playing_active())) {
                             Some(AudioEvent::Started) => {
                                 if let Some(state) = app.try_state::<AudioState>() {
                                     state.0.store(true, Ordering::Relaxed);
@@ -324,6 +335,18 @@ mod tests {
         tracker.sampling_unavailable();
         assert!(observe_run(&mut tracker, false, 3).is_empty());
         assert_eq!(tracker.observe(false), Some(AudioEvent::Stopped));
+    }
+
+    #[test]
+    fn now_playing_state_gates_device_io_when_known() {
+        // An idle stream held open by some process is not music.
+        assert!(!activity(true, Some(false)));
+        assert!(activity(true, Some(true)));
+        // A player that claims playback while nothing reaches the device.
+        assert!(!activity(false, Some(true)));
+        // Without the adapter, device I/O is the only signal.
+        assert!(activity(true, None));
+        assert!(!activity(false, None));
     }
 
     #[test]
