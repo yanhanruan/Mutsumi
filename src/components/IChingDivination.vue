@@ -6,7 +6,7 @@ import { useIChingJournal, type IChingReading } from '../composables/useIChingJo
 import { getCoinSidesForLine } from '../config/iching'
 import HexagramLines from './HexagramLines.vue'
 import coinBack from '../assets/iching/cucumber-coin.svg'
-import coinFront from '../../app-icon-cucumber-puppy-transparent-compress.png'
+import coinFront from '../assets/iching/cucumber-puppy-coin.png'
 
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
