@@ -58,6 +58,43 @@ const SIGNED_OPTIONS = {
   expectedIdentifier: MACOS_IDENTIFIER,
 }
 
+// Shape of `codesign -dvv` for `codesign --force -s - --options runtime` on
+// the universal bundle (what Tauri runs for signingIdentity "-").
+const ADHOC_DETAILS = [
+  'Executable=/tmp/bundle/macos/mutsumi.app/Contents/MacOS/Mutsumi',
+  `Identifier=${MACOS_IDENTIFIER}`,
+  'Format=app bundle with Mach-O universal (x86_64 arm64)',
+  'CodeDirectory v=20500 size=96354 flags=0x10002(adhoc,runtime) hashes=3000+7 location=embedded',
+  'Signature=adhoc',
+  'Info.plist entries=17',
+  'TeamIdentifier=not set',
+  'Runtime Version=26.0.0',
+  'Sealed Resources version=2 rules=13 files=12',
+  'Internal requirements count=0 size=12',
+].join('\n')
+
+function adhocSnapshot(overrides = {}) {
+  return snapshot({
+    signatureValid: true,
+    signatureDetails: ADHOC_DETAILS,
+    entitlementsReadable: true,
+    entitlementsPresent: false,
+    entitlementsText: '',
+    entitlementsDiagnostics: 'Executable=/tmp/bundle/macos/mutsumi.app/Contents/MacOS/Mutsumi',
+    ...overrides,
+  })
+}
+
+const ADHOC_OPTIONS = {
+  mode: 'adhoc',
+  expectedIdentifier: MACOS_IDENTIFIER,
+}
+
+function adhocDetails(replace, by) {
+  assert.ok(ADHOC_DETAILS.includes(replace), `fixture must contain ${replace}`)
+  return ADHOC_DETAILS.replace(replace, by)
+}
+
 test('freezes a macOS-only identifier without moving the Windows data namespace', () => {
   const baseConfig = JSON.parse(readFileSync(
     new URL('../src-tauri/tauri.conf.json', import.meta.url),
@@ -122,7 +159,113 @@ test('CLI requires signed identity only for signed mode', () => {
       '--mode', 'unsigned',
       '--expected-identifier', 'com.example.mutsumi',
     ]),
-    /only valid in signed mode/,
+    /only valid in signed or adhoc mode/,
+  )
+})
+
+test('CLI accepts the adhoc release invocation and requires its identifier', () => {
+  assert.deepEqual(
+    parseMacosBundleArgs([
+      '--bundle-dir', 'target/bundle',
+      '--mode', 'adhoc',
+      '--expected-identifier', MACOS_IDENTIFIER,
+      '--expected-minimum-system-version', '13.0',
+    ]),
+    {
+      bundleDir: 'target/bundle',
+      mode: 'adhoc',
+      expectedIdentifier: MACOS_IDENTIFIER,
+      expectedMinimumSystemVersion: '13.0',
+    },
+  )
+  assert.throws(
+    () => parseMacosBundleArgs(['--bundle-dir', 'target/bundle', '--mode', 'adhoc']),
+    /adhoc mode requires --expected-identifier/,
+  )
+  assert.throws(
+    () => parseMacosBundleArgs(['--bundle-dir', 'target/bundle', '--mode', 'self-signed']),
+    /mode must be "unsigned", "adhoc" or "signed"/,
+  )
+})
+
+test('accepts a whole-bundle ad-hoc signature with sealed resources and hardened runtime', () => {
+  const result = validateMacosBundleContract(adhocSnapshot(), ADHOC_OPTIONS)
+  assert.ok(result.messages.some((message) => /ad-hoc signature/.test(message)))
+  assert.ok(result.messages.some((message) => /not notarized/.test(message)))
+})
+
+test('adhoc mode requires the frozen identifier in Info.plist and in the signature', () => {
+  assert.throws(
+    () => validateMacosBundleContract(adhocSnapshot(), { mode: 'adhoc' }),
+    /adhoc mode requires --expected-identifier/,
+  )
+  assert.throws(
+    () => validateMacosBundleContract(adhocSnapshot({ identifier: 'com.mutsumi.app' }), ADHOC_OPTIONS),
+    /CFBundleIdentifier is "com\.mutsumi\.app"/,
+  )
+  assert.throws(
+    () => validateMacosBundleContract(adhocSnapshot({
+      signatureDetails: adhocDetails(`Identifier=${MACOS_IDENTIFIER}`, 'Identifier=Mutsumi-62a2d92f85e03398'),
+    }), ADHOC_OPTIONS),
+    /signature identifier is "Mutsumi-62a2d92f85e03398"/,
+  )
+})
+
+test('adhoc mode rejects a failed deep verification', () => {
+  assert.throws(
+    () => validateMacosBundleContract(adhocSnapshot({ signatureValid: false }), ADHOC_OPTIONS),
+    /codesign --verify --deep --strict failed/,
+  )
+})
+
+test('adhoc mode rejects the linker-only signature of an unsigned Tauri build', () => {
+  assert.throws(
+    () => validateMacosBundleContract(adhocSnapshot({
+      signatureDetails: adhocDetails('flags=0x10002(adhoc,runtime)', 'flags=0x20002(adhoc,linker-signed)'),
+    }), ADHOC_OPTIONS),
+    /only the linker signature/,
+  )
+})
+
+test('adhoc mode requires sealed resources and the hardened runtime', () => {
+  assert.throws(
+    () => validateMacosBundleContract(adhocSnapshot({
+      signatureDetails: adhocDetails('Sealed Resources version=2 rules=13 files=12', 'Sealed Resources=none'),
+    }), ADHOC_OPTIONS),
+    /does not seal the bundle resources/,
+  )
+  assert.throws(
+    () => validateMacosBundleContract(adhocSnapshot({
+      signatureDetails: adhocDetails('flags=0x10002(adhoc,runtime)', 'flags=0x2(adhoc)'),
+    }), ADHOC_OPTIONS),
+    /hardened runtime flag is missing/,
+  )
+})
+
+test('adhoc mode refuses a Team-signed build instead of passing it silently', () => {
+  assert.throws(
+    () => validateMacosBundleContract(adhocSnapshot({ signatureDetails: SIGNATURE_DETAILS }), ADHOC_OPTIONS),
+    /found a Team identifier/,
+  )
+  assert.throws(
+    () => validateMacosBundleContract(adhocSnapshot({
+      signatureDetails: adhocDetails('Signature=adhoc', 'Authority=Some Self-Signed Certificate'),
+    }), ADHOC_OPTIONS),
+    /not ad-hoc/,
+  )
+})
+
+test('adhoc mode applies the distribution entitlement checks', () => {
+  assert.throws(
+    () => validateMacosBundleContract(adhocSnapshot({
+      entitlementsPresent: true,
+      entitlementsText: '<plist><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>',
+    }), ADHOC_OPTIONS),
+    /must not enable com\.apple\.security\.get-task-allow/,
+  )
+  assert.throws(
+    () => validateMacosBundleContract(adhocSnapshot({ entitlementsReadable: false }), ADHOC_OPTIONS),
+    /embedded entitlements could not be read/,
   )
 })
 

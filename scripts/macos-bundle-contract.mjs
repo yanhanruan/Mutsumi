@@ -1,4 +1,15 @@
-/** Pure validation for collected macOS app/DMG bundle facts. */
+/**
+ * Pure validation for collected macOS app/DMG bundle facts.
+ *
+ * Modes:
+ * - unsigned: desktop CI's historical layout-only check (no signature facts).
+ * - adhoc: the default release path without a paid Apple account. The whole
+ *   bundle must carry one ad-hoc signature (`codesign -s -`) that seals its
+ *   resources, names the frozen bundle identifier and enables the hardened
+ *   runtime; a linker-only signature or a Team-signed build is rejected.
+ * - signed: Developer ID + notarization (kept switchable; its real positive
+ *   run still needs credentials).
+ */
 
 export class MacosBundleContractError extends Error {
   constructor(message) {
@@ -23,6 +34,14 @@ function hasTrueEntitlement(plist, key) {
 
 function requireSignedFact(value, message) {
   if (value !== true) fail(message)
+}
+
+const MODES = ['unsigned', 'adhoc', 'signed']
+
+function requireMode(mode) {
+  if (!MODES.includes(mode)) {
+    fail(`mode must be "unsigned", "adhoc" or "signed", found "${mode}"`)
+  }
 }
 
 function isBundleIdentifier(value) {
@@ -82,17 +101,15 @@ export function parseMacosBundleArgs(argv) {
   if (!bundleDir) fail('--bundle-dir is required')
 
   const mode = values.get('--mode')
-  if (!mode) fail('--mode is required; choose unsigned or signed explicitly')
-  if (mode !== 'unsigned' && mode !== 'signed') {
-    fail(`mode must be "unsigned" or "signed", found "${mode}"`)
-  }
+  if (!mode) fail('--mode is required; choose unsigned, adhoc or signed explicitly')
+  requireMode(mode)
 
   const expectedIdentifier = values.get('--expected-identifier')
-  if (mode === 'signed' && !expectedIdentifier) {
-    fail('signed mode requires --expected-identifier')
+  if (mode !== 'unsigned' && !expectedIdentifier) {
+    fail(`${mode} mode requires --expected-identifier`)
   }
   if (mode === 'unsigned' && expectedIdentifier) {
-    fail('--expected-identifier is only valid in signed mode')
+    fail('--expected-identifier is only valid in signed or adhoc mode')
   }
 
   return {
@@ -103,14 +120,80 @@ export function parseMacosBundleArgs(argv) {
   }
 }
 
+function requireReleaseIdentifier(snapshot, expectedIdentifier, mode) {
+  if (typeof expectedIdentifier !== 'string' || expectedIdentifier.length === 0) {
+    fail(`${mode} mode requires --expected-identifier`)
+  }
+  if (!isBundleIdentifier(expectedIdentifier)) {
+    fail(`${mode} release identifier is malformed: "${expectedIdentifier}"`)
+  }
+  if (expectedIdentifier.toLowerCase().endsWith('.app')) {
+    fail(`${mode} release identifier must not end in .app: "${expectedIdentifier}"`)
+  }
+  if (snapshot.identifier !== expectedIdentifier) {
+    fail(`CFBundleIdentifier is "${snapshot.identifier}", expected "${expectedIdentifier}"`)
+  }
+}
+
+function validateEntitlements(snapshot) {
+  const entitlementsDiagnostics = snapshot.entitlementsDiagnostics ?? ''
+  const entitlementsText = snapshot.entitlementsText ?? ''
+  if (/invalid entitlements blob|internal error in Code Signing subsystem/i
+    .test(`${entitlementsText}\n${entitlementsDiagnostics}`)) {
+    fail('embedded entitlements are invalid or could not be decoded')
+  }
+  requireSignedFact(snapshot.entitlementsReadable, 'embedded entitlements could not be read')
+  if (snapshot.entitlementsPresent !== true && snapshot.entitlementsPresent !== false) {
+    fail('embedded entitlement presence was not classified')
+  }
+  if (snapshot.entitlementsPresent) {
+    const recognizedFormat = /^\s*\[Dict\]/.test(entitlementsText)
+      || /<plist(?:\s|>)/i.test(entitlementsText)
+    if (!recognizedFormat) fail('embedded entitlement representation is not recognized')
+  } else if (entitlementsText.length > 0) {
+    fail('embedded entitlement output is inconsistent with the no-entitlements state')
+  }
+  if (hasTrueEntitlement(entitlementsText, 'com.apple.security.get-task-allow')) {
+    fail('distribution build must not enable com.apple.security.get-task-allow')
+  }
+  return 'embedded entitlements are readable and do not enable get-task-allow'
+}
+
+/** Code-directory flags from `codesign -dvv`, e.g. ['adhoc', 'runtime']. */
+function codeDirectoryFlags(details) {
+  const flags = details.match(/^CodeDirectory\b[^\r\n]*\bflags=0x[0-9a-fA-F]+\(([^)\r\n]*)\)/m)?.[1]
+  return flags === undefined ? null : flags.split(',').map((flag) => flag.trim()).filter(Boolean)
+}
+
+function validateAdhocSignature(details, expectedIdentifier) {
+  if (/^TeamIdentifier=[A-Z0-9]{10}$/m.test(details)) {
+    fail('adhoc mode found a Team identifier; verify a Developer ID build in signed mode')
+  }
+  if (!/^Signature=adhoc$/m.test(details) || !/^TeamIdentifier=not set$/m.test(details)) {
+    fail('app signature is not ad-hoc (expected Signature=adhoc and no Team identifier)')
+  }
+  const flags = codeDirectoryFlags(details)
+  if (!flags) fail('code directory flags are missing from the app signature')
+  if (flags.includes('linker-signed')) {
+    fail('app carries only the linker signature; sign the whole bundle with codesign -s -')
+  }
+  if (!flags.includes('adhoc')) fail('code directory is not marked adhoc')
+  if (!flags.includes('runtime')) fail('hardened runtime flag is missing from the app signature')
+  const signedIdentifier = details.match(/^Identifier=(.+)$/m)?.[1]
+  if (signedIdentifier !== expectedIdentifier) {
+    fail(`signature identifier is "${signedIdentifier}", expected "${expectedIdentifier}"`)
+  }
+  if (!/^Sealed Resources version=\d+/m.test(details)) {
+    fail('app signature does not seal the bundle resources')
+  }
+}
+
 export function validateMacosBundleContract(snapshot, {
   mode = 'unsigned',
   expectedIdentifier,
   expectedMinimumSystemVersion = '13.0',
 } = {}) {
-  if (mode !== 'unsigned' && mode !== 'signed') {
-    fail(`mode must be "unsigned" or "signed", found "${mode}"`)
-  }
+  requireMode(mode)
   if (!snapshot || typeof snapshot !== 'object') fail('bundle snapshot is required')
 
   const messages = []
@@ -171,21 +254,18 @@ export function validateMacosBundleContract(snapshot, {
 
   if (mode === 'unsigned') return { messages, warnings }
 
-  if (typeof expectedIdentifier !== 'string' || expectedIdentifier.length === 0) {
-    fail('signed mode requires --expected-identifier')
-  }
-  if (!isBundleIdentifier(expectedIdentifier)) {
-    fail(`signed release identifier is malformed: "${expectedIdentifier}"`)
-  }
-  if (expectedIdentifier.toLowerCase().endsWith('.app')) {
-    fail(`signed release identifier must not end in .app: "${expectedIdentifier}"`)
-  }
-  if (snapshot.identifier !== expectedIdentifier) {
-    fail(`CFBundleIdentifier is "${snapshot.identifier}", expected "${expectedIdentifier}"`)
-  }
-
+  requireReleaseIdentifier(snapshot, expectedIdentifier, mode)
   requireSignedFact(snapshot.signatureValid, 'codesign --verify --deep --strict failed')
   const details = snapshot.signatureDetails ?? ''
+
+  if (mode === 'adhoc') {
+    validateAdhocSignature(details, expectedIdentifier)
+    messages.push('whole-bundle ad-hoc signature with sealed resources and hardened runtime verified')
+    messages.push(validateEntitlements(snapshot))
+    messages.push('not notarized: Gatekeeper requires the user to approve the first launch')
+    return { messages, warnings }
+  }
+
   const teamIdentifier = details.match(/^TeamIdentifier=([A-Z0-9]{10})$/m)?.[1]
   if (!teamIdentifier) fail('app signature is missing a valid Developer Team identifier')
   requireSignedFact(
@@ -199,28 +279,7 @@ export function validateMacosBundleContract(snapshot, {
     fail('secure signing timestamp is missing')
   }
   messages.push('Developer ID signature, hardened runtime and secure timestamp verified')
-
-  const entitlementsDiagnostics = snapshot.entitlementsDiagnostics ?? ''
-  const entitlementsText = snapshot.entitlementsText ?? ''
-  if (/invalid entitlements blob|internal error in Code Signing subsystem/i
-    .test(`${entitlementsText}\n${entitlementsDiagnostics}`)) {
-    fail('embedded entitlements are invalid or could not be decoded')
-  }
-  requireSignedFact(snapshot.entitlementsReadable, 'embedded entitlements could not be read')
-  if (snapshot.entitlementsPresent !== true && snapshot.entitlementsPresent !== false) {
-    fail('embedded entitlement presence was not classified')
-  }
-  if (snapshot.entitlementsPresent) {
-    const recognizedFormat = /^\s*\[Dict\]/.test(entitlementsText)
-      || /<plist(?:\s|>)/i.test(entitlementsText)
-    if (!recognizedFormat) fail('embedded entitlement representation is not recognized')
-  } else if (entitlementsText.length > 0) {
-    fail('embedded entitlement output is inconsistent with the no-entitlements state')
-  }
-  if (hasTrueEntitlement(entitlementsText, 'com.apple.security.get-task-allow')) {
-    fail('distribution build must not enable com.apple.security.get-task-allow')
-  }
-  messages.push('embedded entitlements are readable and do not enable get-task-allow')
+  messages.push(validateEntitlements(snapshot))
 
   requireSignedFact(snapshot.appGatekeeperAccepted, 'Gatekeeper rejected the app bundle')
   requireSignedFact(snapshot.dmgGatekeeperAccepted, 'Gatekeeper rejected the DMG')

@@ -90,14 +90,21 @@ jobs:
       - name: Rust tests (native macOS)
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Build unsigned universal app and DMG
-        run: npx tauri build --target universal-apple-darwin --bundles app,dmg --ci --no-sign
+      # Ad-hoc sign the whole bundle exactly as releases do (signingIdentity
+      # "-" in tauri.macos.conf.json). Tauri's no-sign flag would skip that
+      # too, so the CI-only overlay turns off the updater artifacts instead
+      # (their signing needs the private key); staging proves those.
+      - name: Build ad-hoc signed universal app and DMG
+        run: >-
+          npx tauri build --target universal-apple-darwin --bundles app,dmg --ci
+          --config src-tauri/tauri.ci.conf.json
 
       - name: Verify universal bundle contract
         run: >-
           node scripts/verify-macos-bundle.mjs
           --bundle-dir src-tauri/target/universal-apple-darwin/release/bundle
-          --mode unsigned
+          --mode adhoc
+          --expected-identifier io.github.yanhanruan.mutsumi
           --expected-minimum-system-version 13.0
 
       - name: Verify Apple Silicon Finder lifecycle

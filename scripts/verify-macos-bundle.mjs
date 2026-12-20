@@ -2,9 +2,10 @@
 /**
  * Inspect a built universal macOS bundle with public Apple command-line tools.
  *
- * unsigned mode is used by desktop CI. signed mode is wired into the
- * credentialed staging/production workflows and remains pending its first
- * real Developer ID/notarization positive run.
+ * unsigned mode checks layout only. adhoc mode is the default release path
+ * without a paid Apple account: the whole bundle must carry one ad-hoc
+ * signature. signed mode is the Developer ID/notarization path, kept
+ * switchable and still pending its first real credentialed positive run.
  */
 
 import { constants, accessSync, lstatSync, readdirSync } from 'node:fs'
@@ -138,10 +139,19 @@ const snapshot = {
   dmgIntegrityValid: dmgIntegrity.ok,
 }
 
-if (mode === 'signed') {
+if (mode === 'adhoc' || mode === 'signed') {
   const signature = run('codesign', ['--verify', '--deep', '--strict', '--verbose=3', appPath])
   const signatureDetails = run('codesign', ['-dvv', appPath])
-  const teamIdentifier = signatureDetails.output.match(/^TeamIdentifier=([A-Z0-9]{10})$/m)?.[1]
+  const entitlements = run('codesign', ['--display', '--entitlements', '-', appPath])
+  Object.assign(snapshot, {
+    signatureValid: signature.ok,
+    signatureDetails: signatureDetails.output,
+    ...classifyCodesignEntitlements(entitlements),
+  })
+}
+
+if (mode === 'signed') {
+  const teamIdentifier = snapshot.signatureDetails.match(/^TeamIdentifier=([A-Z0-9]{10})$/m)?.[1]
   const developerIdRequirement = teamIdentifier
     ? run('codesign', [
         '--verify',
@@ -151,19 +161,14 @@ if (mode === 'signed') {
         appPath,
       ])
     : { ok: false, output: 'TeamIdentifier is missing or malformed' }
-  const entitlements = run('codesign', ['--display', '--entitlements', '-', appPath])
   const appGatekeeper = run('spctl', ['-vvv', '--assess', '--type', 'exec', appPath])
   const dmgGatekeeper = dmgPath
     ? run('spctl', ['-a', '-t', 'open', '--context', 'context:primary-signature', '-v', dmgPath])
     : { ok: false, output: '' }
   const dmgStaple = dmgPath ? run('xcrun', ['stapler', 'validate', dmgPath]) : { ok: false, output: '' }
-  const entitlementFacts = classifyCodesignEntitlements(entitlements)
 
   Object.assign(snapshot, {
-    signatureValid: signature.ok,
-    signatureDetails: signatureDetails.output,
     developerIdRequirementValid: developerIdRequirement.ok,
-    ...entitlementFacts,
     appGatekeeperAccepted: appGatekeeper.ok,
     dmgGatekeeperAccepted: dmgGatekeeper.ok,
     dmgStapleValid: dmgStaple.ok,

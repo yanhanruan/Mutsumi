@@ -9,6 +9,7 @@
     },
     "macOS": {
       "hardenedRuntime": true,
+      "signingIdentity": "-",
       "minimumSystemVersion": "13.0",
       "frameworks": ["gen/mediaremote/MediaRemoteAdapter.framework"]
     }

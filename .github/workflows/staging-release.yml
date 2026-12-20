@@ -1,10 +1,24 @@
 # Rolling staging release: Windows creates the `staging` prerelease first,
-# macOS appends signed/notarized universal assets and merges its updater entries,
-# then a final job validates the complete cross-platform release contract.
+# macOS appends universal assets and merges its updater entries, then a final
+# job validates the complete cross-platform release contract.
+#
+# - macOS signing: same MACOS_SIGNING switch as release.yml (unset/"adhoc" by
+#   default, "developer-id" for Developer ID signing + notarization).
+# - Channel: both builds merge tauri.github-staging.conf.json, so staging
+#   clients check the rolling staging manifest, never production.
+# - Version: the optional `version` input (plain X.Y.Z) overrides the committed
+#   version for this run only. Preflight resolves and validates it once; every
+#   build, the release name/body and the final asset check use that value.
 name: staging-release
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version for this staging build only (plain X.Y.Z). Empty = committed version.'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -15,14 +29,32 @@ concurrency:
 
 jobs:
   preflight:
-    name: Release secret preflight
+    name: Release secret and version preflight
     runs-on: ubuntu-latest
+    outputs:
+      macos_signing: ${{ steps.secrets.outputs.macos_signing }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Verify required updater and Apple secrets
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      # The input reaches the resolver only through the environment; it is
+      # never interpolated into a shell command.
+      - name: Resolve and validate the staging version
+        id: version
         shell: bash
         env:
+          RELEASE_VERSION_OVERRIDE: ${{ inputs.version }}
+        run: node scripts/resolve-release-version.mjs
+
+      - name: Verify the release secrets required by the macOS signing mode
+        id: secrets
+        shell: bash
+        env:
+          MACOS_SIGNING: ${{ vars.MACOS_SIGNING }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -64,10 +96,14 @@ jobs:
       - name: Rust tests (Windows staging gate)
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Read committed version
+      - name: Write the staging version overlay
         id: ver
         shell: bash
-        run: echo "version=$(node -p "require('./src-tauri/tauri.conf.json').version")" >> "$GITHUB_OUTPUT"
+        env:
+          RELEASE_VERSION_OVERRIDE: ${{ needs.preflight.outputs.version }}
+        run: >-
+          node scripts/resolve-release-version.mjs
+          --config-out src-tauri/tauri.staging-version.conf.json
 
       - name: Reset the rolling staging release
         shell: bash
@@ -137,11 +173,16 @@ jobs:
           prerelease: true
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
+          args: >-
+            --config src-tauri/tauri.github-staging.conf.json
+            --config src-tauri/tauri.staging-version.conf.json
 
   macos:
-    name: Signed and notarized universal macOS staging assets
-    needs: windows
+    name: Universal macOS staging assets (ad-hoc or Developer ID)
+    needs: [preflight, windows]
     runs-on: macos-latest
+    env:
+      MACOS_SIGNING: ${{ needs.preflight.outputs.macos_signing }}
     steps:
       - uses: actions/checkout@v7
 
@@ -164,7 +205,29 @@ jobs:
       - name: Rust tests (native macOS staging gate)
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
+      - name: Confirm the macOS signing mode
+        shell: bash
+        run: |
+          case "$MACOS_SIGNING" in
+            adhoc | developer-id) echo "macOS signing mode: $MACOS_SIGNING" ;;
+            *)
+              echo "::error::Unknown macOS signing mode from preflight: \"$MACOS_SIGNING\""
+              exit 1
+              ;;
+          esac
+
+      - name: Write the staging version overlay
+        shell: bash
+        env:
+          RELEASE_VERSION_OVERRIDE: ${{ needs.windows.outputs.version }}
+        run: >-
+          node scripts/resolve-release-version.mjs
+          --config-out src-tauri/tauri.staging-version.conf.json
+
+      # ── Developer ID (MACOS_SIGNING=developer-id) ──────────────────────
+
       - name: Import Developer ID and App Store Connect credentials
+        if: env.MACOS_SIGNING == 'developer-id'
         shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -176,7 +239,7 @@ jobs:
         run: bash scripts/setup-macos-signing.sh
 
       - name: Build, sign, notarize app and upload initial macOS assets
-        id: tauri
+        if: env.MACOS_SIGNING == 'developer-id'
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -197,9 +260,13 @@ jobs:
           releaseDraft: false
           prerelease: true
           uploadUpdaterJson: true
-          args: --target universal-apple-darwin
+          args: >-
+            --target universal-apple-darwin
+            --config src-tauri/tauri.github-staging.conf.json
+            --config src-tauri/tauri.staging-version.conf.json
 
       - name: Notarize and staple the outer DMG
+        if: env.MACOS_SIGNING == 'developer-id'
         shell: bash
         env:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
@@ -209,6 +276,7 @@ jobs:
           --bundle-dir src-tauri/target/universal-apple-darwin/release/bundle
 
       - name: Verify signed, hardened and notarized macOS bundle
+        if: env.MACOS_SIGNING == 'developer-id'
         shell: bash
         run: |
           node scripts/verify-macos-bundle.mjs \
@@ -218,6 +286,7 @@ jobs:
             --expected-minimum-system-version 13.0
 
       - name: Replace the release DMG with the verified stapled file
+        if: env.MACOS_SIGNING == 'developer-id'
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -226,6 +295,43 @@ jobs:
           node scripts/finalize-macos-dmg.mjs upload \
             --bundle-dir src-tauri/target/universal-apple-darwin/release/bundle \
             --release-id "$RELEASE_ID" --tag staging --channel staging
+
+      # ── Ad-hoc (default; MACOS_SIGNING unset or "adhoc") ───────────────
+
+      - name: Build ad-hoc signed app and upload macOS assets
+        if: env.MACOS_SIGNING == 'adhoc'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          releaseId: ${{ needs.windows.outputs.release_id }}
+          tagName: staging
+          releaseBody: |
+            ⚠️ Rolling staging build for update testing. Not for end users.
+
+            Version: v${{ needs.windows.outputs.version }}
+            Source: `${{ github.ref_name }}` @ ${{ github.sha }}
+
+            See docs/TESTING-UPDATES.md for the upgrade-test runbook.
+          releaseDraft: false
+          prerelease: true
+          uploadUpdaterJson: true
+          args: >-
+            --target universal-apple-darwin
+            --config src-tauri/tauri.github-staging.conf.json
+            --config src-tauri/tauri.staging-version.conf.json
+
+      - name: Verify the ad-hoc signed macOS bundle
+        if: env.MACOS_SIGNING == 'adhoc'
+        shell: bash
+        run: |
+          node scripts/verify-macos-bundle.mjs \
+            --bundle-dir src-tauri/target/universal-apple-darwin/release/bundle \
+            --mode adhoc \
+            --expected-identifier io.github.yanhanruan.mutsumi \
+            --expected-minimum-system-version 13.0
 
       - name: Remove ephemeral macOS signing material
         if: always()

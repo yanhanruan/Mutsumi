@@ -1,7 +1,12 @@
 # Auto-release (gated): a pushed `vX.Y.Z` tag builds signed Windows and
-# signed/notarized universal macOS assets into one DRAFT GitHub Release, merges
-# both platforms into one updater manifest, then verifies the complete asset
-# contract. Publishing remains a deliberate manual release-gate action.
+# universal macOS assets into one DRAFT GitHub Release, merges both platforms
+# into one updater manifest, then verifies the complete asset contract.
+# Publishing remains a deliberate manual release-gate action.
+#
+# The macOS signing path comes from the MACOS_SIGNING Actions variable,
+# resolved once in preflight: unset or "adhoc" (default) ad-hoc signs the
+# bundle without any Apple account; "developer-id" runs Developer ID signing
+# and notarization, which still needs its first real credentialed run.
 name: release
 
 on:
@@ -20,12 +25,16 @@ jobs:
   preflight:
     name: Release secret preflight
     runs-on: ubuntu-latest
+    outputs:
+      macos_signing: ${{ steps.secrets.outputs.macos_signing }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Verify required updater and Apple secrets
+      - name: Verify the release secrets required by the macOS signing mode
+        id: secrets
         shell: bash
         env:
+          MACOS_SIGNING: ${{ vars.MACOS_SIGNING }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -116,9 +125,11 @@ jobs:
           updaterJsonPreferNsis: true
 
   macos:
-    name: Signed and notarized universal macOS assets
-    needs: windows
+    name: Universal macOS assets (ad-hoc or Developer ID)
+    needs: [preflight, windows]
     runs-on: macos-latest
+    env:
+      MACOS_SIGNING: ${{ needs.preflight.outputs.macos_signing }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -161,7 +172,21 @@ jobs:
       - name: Rust tests (native macOS release gate)
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
+      - name: Confirm the macOS signing mode
+        shell: bash
+        run: |
+          case "$MACOS_SIGNING" in
+            adhoc | developer-id) echo "macOS signing mode: $MACOS_SIGNING" ;;
+            *)
+              echo "::error::Unknown macOS signing mode from preflight: \"$MACOS_SIGNING\""
+              exit 1
+              ;;
+          esac
+
+      # ── Developer ID (MACOS_SIGNING=developer-id) ──────────────────────
+
       - name: Import Developer ID and App Store Connect credentials
+        if: env.MACOS_SIGNING == 'developer-id'
         shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -173,7 +198,7 @@ jobs:
         run: bash scripts/setup-macos-signing.sh
 
       - name: Build, sign, notarize app and upload initial macOS assets
-        id: tauri
+        if: env.MACOS_SIGNING == 'developer-id'
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -191,6 +216,7 @@ jobs:
           args: --target universal-apple-darwin
 
       - name: Notarize and staple the outer DMG
+        if: env.MACOS_SIGNING == 'developer-id'
         shell: bash
         env:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
@@ -200,6 +226,7 @@ jobs:
           --bundle-dir src-tauri/target/universal-apple-darwin/release/bundle
 
       - name: Verify signed, hardened and notarized macOS bundle
+        if: env.MACOS_SIGNING == 'developer-id'
         shell: bash
         run: |
           node scripts/verify-macos-bundle.mjs \
@@ -209,6 +236,7 @@ jobs:
             --expected-minimum-system-version 13.0
 
       - name: Replace the release DMG with the verified stapled file
+        if: env.MACOS_SIGNING == 'developer-id'
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -217,6 +245,37 @@ jobs:
           node scripts/finalize-macos-dmg.mjs upload \
             --bundle-dir src-tauri/target/universal-apple-darwin/release/bundle \
             --release-id "$RELEASE_ID" --tag "$GITHUB_REF_NAME" --channel production
+
+      # ── Ad-hoc (default; MACOS_SIGNING unset or "adhoc") ───────────────
+      # signingIdentity "-" in tauri.macos.conf.json; no Apple credential is
+      # passed, so Tauri signs ad-hoc and skips notarization. Users approve
+      # the first launch in System Settings (see README).
+
+      - name: Build ad-hoc signed app and upload macOS assets
+        if: env.MACOS_SIGNING == 'adhoc'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          releaseId: ${{ needs.windows.outputs.release_id }}
+          tagName: ${{ github.ref_name }}
+          releaseBody: ${{ steps.notes.outputs.notes }}
+          releaseDraft: true
+          prerelease: false
+          uploadUpdaterJson: true
+          args: --target universal-apple-darwin
+
+      - name: Verify the ad-hoc signed macOS bundle
+        if: env.MACOS_SIGNING == 'adhoc'
+        shell: bash
+        run: |
+          node scripts/verify-macos-bundle.mjs \
+            --bundle-dir src-tauri/target/universal-apple-darwin/release/bundle \
+            --mode adhoc \
+            --expected-identifier io.github.yanhanruan.mutsumi \
+            --expected-minimum-system-version 13.0
 
       - name: Remove ephemeral macOS signing material
         if: always()

@@ -56,3 +56,6 @@ scripts/fake-update-dist/
 # tauri-build hard-requires icons/icon.ico for the Windows resource file.
 /src-tauri/icons/android/
 /src-tauri/icons/ios/
+
+# Generated per staging run by scripts/resolve-release-version.mjs
+src-tauri/tauri.staging-version.conf.json
