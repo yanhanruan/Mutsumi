@@ -35,6 +35,8 @@ Thumbs.db
 !app-icon-cucumber-puppy-transparent-compress.png
 # …and the desktop app icons: CI release builds need them (tauri bundle.icon)
 !/src-tauri/icons/*.png
+# …and frontend assets imported by components (bundled by Vite)
+!/src/assets/**/*.png
 frames_raw/**/*
 !frames_raw/**/
 !frames_raw/**/.gitkeep
