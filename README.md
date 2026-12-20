@@ -141,7 +141,20 @@ Mutsumi 是一个静静住在你屏幕角落的小伙伴。
 ### 🚀 快速获取
 
 **Windows 直接安装（推荐）：**
-前往 [Releases 页面](../../releases) 获取最新的 Windows 安装包。macOS 签名 / notarized DMG 尚未公开发布，目前仅建议开发和测试人员从源码运行。
+前往 [Releases 页面](../../releases) 获取最新的 Windows 安装包。
+
+**macOS 安装（macOS 13 及以上，Apple 芯片与 Intel 通用）：**
+macOS 版还没有随正式版发布，在那之前仅建议开发和测试人员从源码运行。正式版发布后，按以下步骤安装：
+
+1. 从 [Releases 页面](../../releases) 下载 `mutsumi_<版本>_universal.dmg`。
+2. 打开 DMG，把 **mutsumi** 拖进“应用程序”文件夹，以后都从“应用程序”里打开。不要直接在 DMG 或“下载”文件夹里运行，否则系统会把它放到只读位置，自动更新会失败。
+3. 第一次打开会被系统拦下，因为 macOS 版没有经过 Apple 公证（原因见下方）：
+   - macOS 15 及以上：先双击打开一次，在弹窗里点“完成”；再打开“系统设置 → 隐私与安全性”，在“安全性”一栏找到 mutsumi，点“仍要打开”，输入密码确认。
+   - macOS 13–14：在“应用程序”里按住 Control 点按 mutsumi，选“打开”，再在弹窗里点“打开”。
+   - 熟悉终端的话，也可以执行 `xattr -dr com.apple.quarantine /Applications/mutsumi.app`，效果相同。
+4. 只需放行这一次。之后有新版本时 app 会提示，点更新即可自动安装（需要对“应用程序”文件夹有写入权限，管理员账户默认就有）。
+
+> **为什么没有签名？** 维护者没有付费的 Apple Developer 账号，所以 macOS 版只做了 ad-hoc 签名，没有经过 Apple 公证。安装包由 GitHub Actions 从本仓库源码构建；每个更新包另有独立签名，app 只安装通过校验的更新。如果你在设置里保存过 Qwen API Key，每次更新后第一次启动时，系统可能会询问是否允许 mutsumi 使用钥匙串中的这项信息，选“始终允许”并输入登录密码即可。
 
 **面向开发者的源码构建：**
 如果你想研究 Tauri 的异形窗口或系统音频捕获逻辑，欢迎克隆代码！
@@ -290,9 +303,22 @@ After your computer has been idle for a configurable period (6–30 minutes), Mu
 ### 🚀 Getting Started
 
 **Option 1 — Windows download (Easiest):**
-Grab the latest Windows installer from the [Releases page](../../releases). A signed, notarized macOS DMG has not been published yet; source builds are currently intended for development and testing only.
+Grab the latest Windows installer from the [Releases page](../../releases).
 
-**Option 2 — Build from Source (For Geeks):**
+**Option 2 — macOS install (macOS 13+, Apple silicon and Intel):**
+The macOS build has not shipped in a release yet; until it does, source builds are intended for development and testing only. Once a release includes it:
+
+1. Download `mutsumi_<version>_universal.dmg` from the [Releases page](../../releases).
+2. Open the DMG, drag **mutsumi** into Applications, and always launch it from there. Running it straight from the DMG or the Downloads folder makes macOS move it to a read-only location, and updates will fail.
+3. The first launch is blocked because the macOS build is not notarized by Apple (see below for why):
+   - macOS 15 and later: open it once and click **Done** in the dialog; then open **System Settings → Privacy & Security**, find mutsumi under **Security**, click **Open Anyway**, and confirm with your password.
+   - macOS 13–14: Control-click mutsumi in Applications, choose **Open**, then click **Open** in the dialog.
+   - Or from Terminal: `xattr -dr com.apple.quarantine /Applications/mutsumi.app` (same effect).
+4. You only approve it once. New versions are offered inside the app and install automatically (this needs write access to Applications, which admin accounts have).
+
+> **Why isn't it signed?** The maintainer has no paid Apple Developer account, so the macOS build is ad-hoc signed but not notarized. Releases are built by GitHub Actions from this repository's source, and every update carries its own signature that the app verifies before installing. If you saved a Qwen API key in Settings, macOS may ask after each update whether mutsumi may use it from your Keychain; choose **Always Allow** and enter your login password.
+
+**Option 3 — Build from Source (For Geeks):**
 Want to see how we handle transparent windows or global audio capture in Tauri? Clone away!
 Requirements: `Node.js (18+)` + `Rust stable`; macOS also requires Xcode Command Line Tools.
 

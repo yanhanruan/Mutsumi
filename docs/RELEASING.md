@@ -1,7 +1,6 @@
 # Releasing Mutsumi
 
-Mutsumi's release workflow is configured to ship a signed Windows NSIS
-installer and a Developer ID-signed, notarized universal macOS DMG through one
+Mutsumi ships a Windows NSIS installer and a universal macOS DMG through one
 GitHub Release. Push a `vX.Y.Z` tag and
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) runs the
 tests, creates a **draft** with Windows assets, appends macOS assets, merges both
@@ -10,42 +9,100 @@ manually only after the upgrade smoke tests — see the release gate below and
 [`TESTING-UPDATES.md`](TESTING-UPDATES.md). Once published, the running app
 checks the manifest once a day and offers an in-app update.
 
-The workflow wiring is complete, but a signed/notarized macOS positive run is
-still pending the repository secrets and first credentialed staging dispatch
-documented below. Do not interpret static workflow tests or unsigned desktop CI
-as proof that Apple accepted a notarization submission.
+Every updater archive, on both platforms, is signed with the updater key and
+verified by the app against `plugins.updater.pubkey`. macOS code signing is a
+separate matter with two modes; see [macOS signing modes](#macos-signing-modes).
+The default **ad-hoc** mode needs no Apple account. The **developer-id** mode
+(Developer ID signing + notarization) keeps its wiring and static contracts but
+has never run with real credentials: do not interpret static workflow tests or
+ad-hoc CI as proof that Apple accepted a notarization submission.
+
+## macOS signing modes
+
+The `MACOS_SIGNING` Actions variable (Settings → Secrets and variables →
+Actions → **Variables**) selects the macOS path in both `release.yml` and
+`staging-release.yml`. The preflight job resolves it once; any value other than
+unset, `adhoc` or `developer-id` fails before a release is created, so a typo
+can never fall back to ad-hoc.
+
+| | `adhoc` (default: unset or `adhoc`) | `developer-id` |
+| --- | --- | --- |
+| Code signature | ad-hoc over the whole bundle (`signingIdentity: "-"`, hardened runtime) | Developer ID Application, hardened runtime, secure timestamp |
+| Notarization | none | app and outer DMG notarized and stapled |
+| Secrets | updater key only | updater key + the six Apple secrets |
+| Bundle gate | `verify-macos-bundle.mjs --mode adhoc` | `verify-macos-bundle.mjs --mode signed` |
+| First launch for users | approve once in System Settings → Privacy & Security (README) | opens normally |
+| Status | default release path | switch path kept; unproven until real credentials pass a staging run |
+
+Ad-hoc trade-offs (the README explains the user-facing ones):
+
+- Gatekeeper blocks the first launch until the user approves it. There is no
+  technical workaround beyond the documented approval or removing the
+  quarantine flag.
+- The code identity is the build's own hash, so it changes with every update.
+  A Keychain item an older version saved (the optional Qwen API key) can ask
+  for one authorization after an update; M4 step 1 in
+  [`MACOS-ADAPTATION-PLAN.md`](MACOS-ADAPTATION-PLAN.md) records the
+  measurement.
+- Users must run the app from Applications. Launched from the DMG or the
+  Downloads folder, macOS translocates it to a read-only location and updates
+  fail; accounts without write access to Applications cannot update either.
+
+Switching to `developer-id` later: complete one-time setup steps 4–6, run
+**release-credential-readiness**, set `MACOS_SIGNING=developer-id`, and pass a
+staging run before tagging. The code identity changes once at the switch.
 
 ## macOS CI build baseline (not a release)
 
 [`desktop-ci.yml`](../.github/workflows/desktop-ci.yml) is a separate pull
 request/main-branch gate. Its Windows job runs the existing frontend and Rust
 regression suite. Its macOS job installs both Apple Rust targets and builds one
-`universal-apple-darwin` app and DMG. The reusable bundle verifier requires the
+`universal-apple-darwin` app and DMG, ad-hoc signed the way the default release
+path signs it (`signingIdentity: "-"` in `src-tauri/tauri.macos.conf.json`).
+Tauri CLI 2.11.2's `--no-sign` would skip that ad-hoc signature as well as the
+updater signature, so CI instead merges `src-tauri/tauri.ci.conf.json`, which
+turns off the updater artifacts whose signing needs the private key; the signed
+updater archive is proven by staging. The reusable bundle verifier requires the
 executable to contain exactly `arm64` and `x86_64`, checks macOS 13.0 and the
 bundle identifier from `Info.plist`, rejects Agent/background-only bundle flags
 that would remove the permanent Dock icon, requires exactly one DMG, and runs
-`hdiutil verify` against it:
+`hdiutil verify` against it. Its `adhoc` mode also requires one whole-bundle
+ad-hoc signature that seals the resources, enables the hardened runtime, names
+the frozen identifier and carries no Team ID; a linker-only signature fails:
 
 ```bash
 node scripts/verify-macos-bundle.mjs \
   --bundle-dir src-tauri/target/universal-apple-darwin/release/bundle \
-  --mode unsigned \
+  --mode adhoc \
+  --expected-identifier io.github.yanhanruan.mutsumi \
   --expected-minimum-system-version 13.0
 ```
 
-Its artifact is deliberately named `unsigned-macos-universal-*`, retained for
-only seven days, and is **not uploaded to GitHub Releases**. It exists to prove
-the cross-architecture compile and packaging chain before Developer ID secrets
-are connected. It has not passed signing, notarization, stapling or Gatekeeper
-checks and must not be distributed to users.
+To reproduce the CI build locally, set `CI=true`: Tauri skips the Finder
+window-layout AppleScript of its DMG script only when `CI` is set, and without
+it the Finder Apple Event can time out (`-1712`):
 
-`release.yml` and `staging-release.yml` first run a structural secret preflight,
-then serialize three release jobs: Windows creates the release and initial
+```bash
+CI=true npx tauri build --target universal-apple-darwin --bundles app,dmg --ci \
+  --config src-tauri/tauri.ci.conf.json
+```
+
+Its artifact is deliberately named `unsigned-macos-universal-*` (unsigned in the
+Apple distribution sense: no Developer ID, not notarized), retained for only
+seven days, and is **not uploaded to GitHub Releases**. It proves the
+cross-architecture compile, ad-hoc signing and packaging chain. It has not
+passed notarization, stapling or Gatekeeper checks and must not be distributed
+to users.
+
+`release.yml` and `staging-release.yml` first run a preflight that resolves the
+macOS signing mode and structurally checks the secrets that mode needs (staging
+also resolves its version; see `TESTING-UPDATES.md`, Layer 3), then serialize
+three release jobs: Windows creates the release and initial
 manifest, macOS builds one universal target and uploads to the same release ID,
 and a final Linux job requires the complete Windows + macOS asset contract. The
 preflight catches absent or basically malformed inputs before a GitHub Release
-is created; the macOS import/build still performs the authoritative certificate,
-identity, signing and notarization checks. Both platform uploads use
+is created; in developer-id mode the macOS import/build still performs the
+authoritative certificate, identity, signing and notarization checks. Both platform uploads use
 `tauri-action@v1`; the macOS upload reuses the canonical release notes because
 v1 regenerates the top-level manifest metadata while preserving existing
 platform entries. Because v1 emits GitHub API asset URLs, the final job resolves
@@ -55,9 +112,9 @@ stable public `/releases/download/<tag>/<asset>` form before applying the
 existing release contract. This avoids anonymous GitHub API limits without
 weakening release, repository, tag or asset-name validation.
 
-Tauri CLI 2.11.2 automatically notarizes/staples the `.app`, but only signs the
-outer DMG. Both signed workflows therefore run `finalize-macos-dmg.mjs notarize`
-after the action: submit the DMG with `notarytool --wait`, require an `Accepted`
+In developer-id mode, Tauri CLI 2.11.2 automatically notarizes/staples the
+`.app`, but only signs the outer DMG. Both workflows therefore run
+`finalize-macos-dmg.mjs notarize` after the action: submit the DMG with `notarytool --wait`, require an `Accepted`
 result, then staple and validate its ticket. After the full signed bundle gate
 passes, `finalize-macos-dmg.mjs upload` validates the release ID/tag/channel and
 replaces only that release's same-named DMG with the finalized local bytes.
@@ -65,6 +122,12 @@ It rechecks the ticket before any GitHub mutation. The `.app.tar.gz`, its update
 signature, and Windows assets are unchanged by DMG replacement. Any failure
 stops the workflow; test clients must still wait for the final staging gate,
 including if replacement fails after the original DMG has been deleted.
+
+In the default ad-hoc mode there is nothing to notarize: the DMG the action
+uploads is final, and no Apple credential reaches the job. The ad-hoc bundle
+gate runs after that upload; if it fails, the workflow stops before the final
+cross-platform verification, so a production draft is never completed and
+staging testers keep waiting for an all-green run.
 
 On a logged-in Mac, the opt-in lifecycle smoke launches a built app through
 LaunchServices, verifies the requested Mach-O slice is a ready foreground/Dock
@@ -90,7 +153,7 @@ and activation, but it does not replace manual clicking of the Dock icon,
 window hide/restore, multi-display or sleep/wake testing.
 
 The release verifier's tested `--require-macos-universal` contract is enabled in
-both signed release workflows. It requires one DMG for direct installation and
+both release workflows, in either signing mode. It requires one DMG for direct installation and
 one signed `.app.tar.gz` updater archive referenced by both `darwin-aarch64` and
 `darwin-x86_64`, in addition to the existing Windows NSIS assets.
 
@@ -98,8 +161,8 @@ The long-lived macOS bundle identifier is frozen as
 `io.github.yanhanruan.mutsumi` in the platform-only
 `src-tauri/tauri.macos.conf.json` overlay. The base identifier remains
 `com.mutsumi.app` so existing Windows app-data and credential namespaces do not
-move. Every signed macOS build must run the prepared bundle gate with the frozen
-value:
+move. Every release build runs the bundle gate for its signing mode with the
+frozen value: `--mode adhoc` (shown above) by default, or in developer-id mode:
 
 ```bash
 node scripts/verify-macos-bundle.mjs \
@@ -113,12 +176,12 @@ Signed mode rejects an identifier ending in `.app` and requires a valid
 Developer ID Application signature, hardened runtime, secure timestamp,
 readable distribution entitlements without `get-task-allow`, Gatekeeper
 acceptance for the app and DMG, and a notarization ticket stapled to the DMG.
-Both signed workflows invoke this gate on the freshly built bundle before final
-cross-platform asset verification. It has not yet produced a real positive
-result because no Developer ID/App Store Connect credentials were supplied in
-this adaptation session.
+In developer-id mode both workflows invoke this gate on the freshly built
+bundle before final cross-platform asset verification. It has not yet produced
+a real positive result: the maintainer has no paid Apple Developer Program
+account, so no Developer ID/App Store Connect credentials exist yet.
 
-## One-time setup (before the first signed release)
+## One-time setup
 
 The auto-updater verifies every download against a signing key. Mutsumi already
 has a production public key committed in `plugins.updater.pubkey`; the release
@@ -153,6 +216,9 @@ clients reject future updates.
 
 3. **Leave the committed updater public key unchanged.** Re-check that the
    private key placed in GitHub is the matching key before dispatching staging.
+
+Steps 1–3 are all the default **ad-hoc** mode needs; it uses the same updater
+key as the Windows releases. Steps 4–6 are only for the **developer-id** mode.
 
 4. **Create and export a `Developer ID Application` certificate.** Use Developer
    ID Application—not Apple Distribution, which is for the Mac App Store. Export
@@ -191,10 +257,11 @@ Developer ID identity and notarization validity are proven later on the macOS
 runner. Never paste any of these values into workflow YAML, logs, issues or this
 documentation.
 
-After the seven required updater/Apple secrets (plus the optional updater-key
-password when applicable) have been configured, run the manual
-**release-credential-readiness** workflow from GitHub Actions before the first
-staging release. It is intentionally non-mutating and uses only
+For the developer-id mode, after the seven required updater/Apple secrets (plus
+the optional updater-key password when applicable) have been configured, run
+the manual **release-credential-readiness** workflow from GitHub Actions before
+the first developer-id staging release. Readiness always checks the Developer
+ID secrets, whatever `MACOS_SIGNING` says. It is intentionally non-mutating and uses only
 `contents: read`: it signs and verifies a disposable updater probe against the
 public key committed in `tauri.conf.json`, signs a temporary executable with the
 imported Developer ID identity, and authenticates to the Apple notary service
@@ -209,8 +276,8 @@ bundle; staging remains the first end-to-end release gate.
 
 Until updater steps 1–3 are done, the app still builds and runs but cannot verify
 updates, and the daily check fails quietly when there is no `latest.json` to
-fetch. Without Apple steps 4–6, signed staging/production macOS jobs fail closed
-and no release may be considered cross-platform complete.
+fetch. Without Apple steps 4–6, a developer-id run fails in preflight before any
+release is created; the default ad-hoc mode does not need them.
 
 ## Cutting a release (gated)
 
@@ -256,10 +323,13 @@ Pushing the tag does **not** publish anything to users. The full gate is:
 tag push
   → CI: unit tests
   → CI/Windows: build + sign NSIS, create DRAFT release
-  → CI/macOS: build universal app/DMG, Developer ID sign, notarize + staple,
+  → CI/macOS: build universal app/DMG — ad-hoc signed (default) or Developer ID
+              signed + notarized + stapled (MACOS_SIGNING=developer-id) —
               upload to the same release and merge latest.json
-  → CI: verify signed macOS bundle and complete Windows + macOS assets
-  → you: staging upgrade smoke test  (docs/TESTING-UPDATES.md, Layer 4)
+  → CI: verify the macOS bundle for its signing mode and the complete
+        Windows + macOS assets
+  → you: staging upgrade smoke tests  (docs/TESTING-UPDATES.md, Layer 4:
+         Windows and macOS)
   → you: click "Publish release" on GitHub
   → CI: post-publish gate — verify the live latest.json download resolves,
         auto-rebind an orphaned `untagged-*` release (heal-published-release.mjs)

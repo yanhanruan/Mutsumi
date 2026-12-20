@@ -181,18 +181,21 @@ cargo test --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
-构建与 CI 一致的未签名 universal app/DMG：
+构建与 CI 一致的 ad-hoc 签名 universal app/DMG（2026-11-19 起 CI 不再用
+`--no-sign`，因为它会连 ad-hoc 签名一起跳过；改用 `tauri.ci.conf.json` 关掉更新
+产物。本机打 DMG 要设 `CI=true`，否则 Finder 排版脚本可能超时）：
 
 ```bash
-npx tauri build \
+CI=true npx tauri build \
   --target universal-apple-darwin \
   --bundles app,dmg \
   --ci \
-  --no-sign
+  --config src-tauri/tauri.ci.conf.json
 
 node scripts/verify-macos-bundle.mjs \
   --bundle-dir src-tauri/target/universal-apple-darwin/release/bundle \
-  --mode unsigned \
+  --mode adhoc \
+  --expected-identifier io.github.yanhanruan.mutsumi \
   --expected-minimum-system-version 13.0
 ```
 

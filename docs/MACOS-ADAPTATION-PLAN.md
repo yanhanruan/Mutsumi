@@ -108,7 +108,7 @@ Mutsumi 当前是以 Windows 为唯一发布平台设计的 Tauri 2 桌面应用
   相关结论在 M1 中改写。
 - **分发**：维护者没有付费 Apple Developer Program 账号，首发改为 ad-hoc 签名的
   未签名 DMG，经 GitHub Releases 分发；Developer ID 签名/公证流程保留不删，不再作为
-  发布前提，日后有账号时可切回。
+  发布前提，保留切换路径（实际可用性待凭据和真实 staging 验证）。
 - **更新崩溃排查（M2）为可选项**，不阻塞发布。
 
 ### 模块路线
@@ -119,7 +119,7 @@ Mutsumi 当前是以 Windows 为唯一发布平台设计的 Tauri 2 桌面应用
 | M1 | 媒体：MediaRemote spike → 实现（含降级）；系统音量/静音（CoreAudio）；About 能力清单与三语文案 | 已完成（2026-11-18，维护者按通过结项；Windows 待下次推送的 CI） |
 | M2 | （可选）9.9.8 WebKit 崩溃排查；x86_64（Rosetta）成功升级补验 | 未开始 |
 | M3 | 窗口与生命周期真机矩阵：多显示器/缩放/负坐标、睡眠/锁屏/切换用户/热插拔、登录自启、单实例重聚焦 | 未开始 |
-| M4 | 未签名发布：ad-hoc 发布路径、发布契约调整、README 三语安装说明、下载安装与真实自动更新验收 | 未开始 |
+| M4 | 未签名发布：ad-hoc 发布路径、发布契约调整、README 中英安装说明（首个正式版 release notes 三语）、下载安装与真实自动更新验收 | 计划已按 review 修订（2026-11-19） |
 | M5 | 界面与 i18n：字体、滚动条、安全区的三语视觉矩阵 | 未开始 |
 | M6 | 最终回归（含 Windows、macOS 13）、PR #18 转正并合并 | 未开始 |
 
@@ -305,6 +305,243 @@ MediaRemote 只对苹果签名进程开放，这是目前社区普遍使用的�
 类型检查通过。本机开发版：两个子进程都正常启动并写入 pid 文件；Ctrl-C 退出后新的
 来源进程自行结束，上游 `stream` 的残留在下次启动时被清理。维护者实测固定到非当前
 来源（Chrome）时只读显示正常。未验证：Windows（等 CI）、打包后的 app。
+
+### M4：未签名发布（计划，2026-11-19；已按 review 修订）
+
+**现状**：
+
+- `release.yml` 与 `staging-release.yml` 的 macOS 部分按 Developer ID 签名 + 公证设计。
+  preflight（`verify-release-secrets.sh`）在创建 Release 之前就要求 6 个 Apple secret，
+  所以本分支现在连 Windows 版也发不出去；合并进 main 后，Windows 的发布同样会被卡住
+  （review 已确认）。
+- 本机现有构建（没有配置签名身份）只有链接器自动加的签名：可执行文件的
+  `Identifier=Mutsumi-62a2d92f85e03398`、`flags=adhoc,linker-signed`，整个 bundle 的
+  资源没有被签名封存。从网上下载的这种 app 预计会被 Gatekeeper 当作“已损坏”拒绝，
+  不能直接发布。desktop-ci 用 `--no-sign` 构建，`verify-macos-bundle.mjs --mode unsigned`
+  也不检查签名。
+- Tauri CLI 2.11.2（源码 `tauri-cli-v2.11.2` 已核对）：
+  - `--no-sign` 同时跳过 macOS 代码签名（`tauri-bundler` 的 `macos/app.rs`）和更新包
+    签名（`tauri-cli` 的 `bundle.rs`）。不加它时，只要生成更新产物
+    （`createUpdaterArtifacts: true`）就要求 `TAURI_SIGNING_PRIVATE_KEY`。
+  - 环境变量 `APPLE_SIGNING_IDENTITY` 优先于配置里的 `signingIdentity`
+    （`interface/rust.rs`）。签名身份为 `-` 时执行
+    `codesign --force -s - --options runtime`（开启 hardened runtime 时）。
+- 自动更新：2026-09-05 本机本地协议测试中，链接器签名的 universal 构建从 9.9.8 成功
+  自更新到 9.9.9（arm64，macOS 26.5.1），更新后的 bundle 没有隔离标记（见
+  `TESTING-UPDATES.md`）。从 GitHub 下载、装进“应用程序”、经 Gatekeeper 放行之后再
+  更新，这条真实路径还没走过。
+- Qwen API Key 通过 `keyring` 存在登录钥匙串里，启动时读取。钥匙串按指定要求（DR）
+  识别应用（Apple TN2206）；ad-hoc 签名的 DR 就是代码哈希，每次构建都会变。所以预计
+  每次更新后第一次启动，保存过 Key 的用户会看到一次钥匙串授权弹窗（需输入登录
+  密码）。待第 1 步验证。
+
+**目标**：macOS 的 universal DMG 与更新包随同一个 GitHub Release 发布，使用 ad-hoc
+签名、不经公证。用户按 README 的说明安装，之后能自动更新。Developer ID 流程保留切换
+路径；它的实际可用性要等有凭据并跑通真实 staging 后才算验证。
+
+**已确认的决定（2026-11-19 review）**：
+
+1. **签名：本模块只实施 (a) ad-hoc。** 自签名证书 (b) 只作为实验后的备选：如果第 1 步
+   证明 ad-hoc 每次更新都会弹钥匙串授权，并且维护者决定改用 (b)，必须先在本节补充
+   计划并经 review 才能实施，不能只替换证书名。补充计划要写清：证书的生成与保管、CI
+   如何导入、独立的 `self-signed` 校验模式（不能沿用 `adhoc` 模式“签名必须为 ad-hoc”
+   的检查），以及 desktop-ci 与 staging 的策略。
+2. **staging 构建指向 staging 渠道，并支持单独指定版本号。** 版本号要贯穿整个
+   workflow（见第 3 步）。
+3. **README 的中英两部分写安装说明；第一个 macOS 正式版的 release notes 用三语**
+   （en/zh/ja）附安装步骤。路线表里的表述已同步调整。
+
+**步骤**：
+
+1. **本机实验（不推送）**：
+   - **构建**：`tauri.macos.conf.json` 设 `signingIdentity: "-"`；构建时不加
+     `--no-sign`，改用 CI 专用配置 `src-tauri/tauri.ci.conf.json`
+     （`bundle.createUpdaterArtifacts: false`）关掉更新产物，本地和 CI 都不需要更新
+     私钥。确认 `codesign --verify --deep --strict` 通过、`Identifier` 为
+     `io.github.yanhanruan.mutsumi`、`flags` 含 `adhoc` 与 `runtime`，内嵌的
+     `MediaRemoteAdapter.framework` 也已签名。
+   - **签名身份的优先级**：源码已确认 `APPLE_SIGNING_IDENTITY` 优先；再实测一次
+     （设一个不存在的身份，构建应在签名这一步失败）。
+   - **Gatekeeper（需要维护者在机器旁）**：给 DMG 加上隔离标记模拟下载，安装到测试
+     位置后打开，由维护者完成放行。记录 macOS 26.5.1 上的提示文字、“仍要打开”的位置，
+     以及媒体 adapter 去标记后是否正常。
+   - **钥匙串（需要维护者在机器旁）**：
+     - 用真正的 Mutsumi 构建两个版本 A、B（只改版本号），装在同一路径，bundle
+       identifier 相同。读写走 app 自己的 `keyring` 调用：在设置里保存 Key，启动时读取。
+     - 实验组：A、B 都用 ad-hoc 签名。在 A 里保存一个测试 Key，用 B 覆盖 A 后启动，
+       看是否弹出钥匙串授权。
+     - 对照组：A、B 用同一张临时自签名证书签名，重复上面的步骤，预期不弹窗。证书放在
+       临时钥匙串里，用完删除。
+     - 前提：本机钥匙串里没有真实的 Qwen Key（只查条目是否存在，不读取内容）。如果
+       有，改在一个单独的 macOS 测试用户里做。测试 Key 用完在设置里清空。
+   - 结论写进本节，据此决定是否启动 (b) 的补充计划。
+2. **配置与校验脚本**：
+   - `tauri.macos.conf.json` 写入 `signingIdentity: "-"`；新增 `tauri.ci.conf.json`。
+   - `verify-macos-bundle.mjs` / `macos-bundle-contract.mjs` 新增 `adhoc` 模式：整体签名
+     有效、为 ad-hoc 且没有 Team ID、启用 hardened runtime、权限里没有
+     `get-task-allow`，再加 DMG 完整性，并补单元测试。
+   - desktop-ci 的 universal 任务去掉 `--no-sign`，加
+     `--config src-tauri/tauri.ci.conf.json`，用 `--mode adhoc` 校验，不注入任何
+     secret。更新包的签名由 staging 验收。Intel 任务保持 `--no-sign` 不变。
+3. **发布流程**：
+   - **签名模式**：新增 Actions 变量 `MACOS_SIGNING`，未设置时为 `adhoc`；设成
+     `developer-id` 时走现有的签名、公证、DMG 公证与替换步骤。
+   - **preflight**：始终检查更新签名私钥；Apple secret 只在 `developer-id` 模式下要求。
+   - **macOS 任务**：按模式分支。`adhoc` 只构建、上传，并用 `--mode adhoc` 校验。最后的
+     `verify-release-assets.mjs --require-macos-universal` 不变。
+   - **staging 版本号**：
+     - 新增 `scripts/resolve-release-version.mjs`（纯函数 + 命令行），在 staging 的第一个
+       任务里解析一次“生效版本”。
+     - 没填 `version` 输入时用提交里的版本。填了就必须是 `X.Y.Z`：纯数字、不带前导零、
+       每段不超过 65535，以兼顾 NSIS 与 macOS 的版本号格式；否则在创建 Release 之前
+       失败。
+     - 输入通过环境变量传给脚本，不直接拼进 shell 命令。
+     - 这一个输出同时用于：Windows 与 macOS 的构建（`--config` 覆盖版本）、Release
+       名称与正文、以及最终的 `--expect-version`。
+     - 单元测试覆盖未填写、合法覆盖和非法输入（带 `v` 前缀、预发布后缀、空格、超出
+       范围、含 shell 特殊字符）。
+   - **staging 渠道**：staging 的两个平台构建都加上 `tauri.github-staging.conf.json`。
+   - **契约测试**：同步更新 `release-workflow-contract.test.mjs`，覆盖两种签名模式；
+     `adhoc` 模式的任务里不出现 Apple secret；staging 全程只有一个版本来源。
+4. **文档**：
+   - `RELEASING.md`、`TESTING-UPDATES.md`：默认的 ad-hoc 模式；Developer ID 保留切换
+     路径，实际可用性待凭据和真实 staging 验证；macOS 第 3、4 层的测试步骤，以及哪些
+     仍未证明。
+   - README 中英安装说明：从 Releases 下载 DMG，拖进“应用程序”（不要直接在 DMG 里
+     运行，否则无法更新）。首次打开会被拦：macOS 15 及以上到“系统设置 → 隐私与
+     安全性”点“仍要打开”，macOS 13–14 可以按住 Control 点按后选“打开”。也给出
+     `xattr` 命令作为备选，并说明为什么没有签名。
+   - README 顶部的平台状态等第一个 macOS 正式版发布时（M6）再改，避免提前宣称已发布。
+5. **推送与 CI（每次推送前先问维护者）**：M1 与 M4 的提交一起推送，一次 desktop-ci
+   同时验证 M1 的 Windows 部分和新的 ad-hoc 校验。
+6. **真实验收（两次 staging 运行，每次 dispatch 前先问维护者）**：
+   - 两次都用 `version` 输入，A 低于 B。
+   - 版本 A：CI 全绿。在本机用浏览器从 staging 页面下载 DMG，装进“应用程序”，经
+     Gatekeeper 放行后打开。检查宠物、音乐面板（真实下载后的 adapter 去标记）、
+     开机自启开关和钥匙串。
+   - 版本 B：在已安装的 A 里“关于 → 检查更新”，下载、安装、重启后显示 B。更新后没有
+     Gatekeeper 提示、没有隔离标记，按第 1 步的结论检查钥匙串。
+   - 可选：在 Rosetta 下重复一次更新（即 M2 中的 x86_64 补验）。
+   - 证据（版本、架构、系统版本、截图或日志）记在本节。
+
+**完成标准**：
+
+- 本分支在 `adhoc` 模式下的 staging 运行全绿，Release 中有完整的 Windows 与 universal
+  macOS 资源，`latest.json` 通过校验。
+- 本机完成“下载 → 安装 → 放行 → 运行 → 自动更新”的全链路并留下记录。
+- README 与发布文档已更新，desktop-ci 三个任务通过。
+- `developer-id` 模式的静态契约测试仍然通过。这只说明切换路径还在；它能否真正签名和
+  公证，要等有凭据并跑通真实 staging 后才算验证。
+
+**不在 M4 范围**：
+
+- 发布第一个 macOS 正式版、改 README 顶部状态（M6）；公证。
+- 自签名证书 (b) 的实施：需要时另补计划并经 review。
+- 把 hotfix/v1.5.4 合进本分支：M6 之前单独处理，因为正式版版本号要高于已发布的
+  Windows 版本。
+- Windows 第 4 层真机升级测试（维护者需要时再做）。
+
+**风险**：
+
+- **钥匙串弹窗**：ad-hoc 签名下每次更新都可能弹一次，见第 1 项决定。
+- **Gatekeeper 门槛**：macOS 15 起只能去系统设置里放行，README 要写清楚；能做的只有
+  文档，没有技术绕过。
+- **App Translocation**：用户直接在 DMG 或“下载”文件夹里运行时，app 被系统挪到只读
+  位置，更新会失败。README 必须强调先拖进“应用程序”；以后可以考虑在 app 里检测并
+  提示。
+- **没有管理员权限的用户**写不了“应用程序”文件夹，自动更新会失败，在 README 里说明。
+- **发布耦合**：合并后每次发布都要求 macOS 任务通过，macOS 构建出问题时 Windows 的
+  紧急修复也会被卡住。暂时接受；需要时再加只发 Windows 的出口。
+- **以后切换到 Developer ID**：签名身份会变一次（钥匙串可能再弹一次）；切换前要先用
+  真实凭据跑通 staging。
+
+**第 1 步进度（2026-11-19，本机 Apple Silicon，macOS 26.5.1）**：
+
+- **ad-hoc 构建**：`signingIdentity: "-"` 加 `tauri.ci.conf.json` 构建 universal app 与
+  DMG。Tauri 由内向外签名：`MediaRemoteAdapter.framework` → 可执行文件 → 整个 app。
+  新的 `--mode adhoc` 校验全部通过：`Identifier=io.github.yanhanruan.mutsumi`、
+  `flags=0x10002(adhoc,runtime)`、没有 Team ID、资源已封存
+  （`Sealed Resources version=2`）、没有 entitlements，framework 也是 ad-hoc 签名。
+  `spctl` 拒绝，符合未公证的预期。
+- **本地打 DMG 要设 `CI`**：Tauri 只在环境变量 `CI` 存在时跳过 Finder 排版脚本
+  （`--skip-jenkins`）。本地没设时 Finder 的 AppleEvent 超时（-1712），DMG 失败。
+  GitHub Actions 自带 `CI=true`，不受影响；本地复现 CI 要加 `CI=true`。
+- **签名身份的优先级**：实测设置一个不存在的 `APPLE_SIGNING_IDENTITY` 时，Tauri 用它
+  签名，并在签名这一步失败（`no identity found`），不会退回 ad-hoc。
+- **钥匙串（不需要人参与的部分）**：app 的指定要求是 `cdhash H"…" or cdhash H"…"`
+  （每个架构一个哈希）。在一个独立的临时钥匙串里，ad-hoc 签名的探针创建的条目把
+  它记为 `requirement: cdhash H"…"`。所以 ad-hoc 下每次更新后都过不了这项检查，与
+  预期一致。转储里没有看到分区（partition）条目，自签名证书能否避免弹窗仍要靠对照组
+  观察。
+- **自签名证书**：`codesign` 拒绝使用本机未信任的自签名身份（`no identity found`；
+  `security find-identity` 显示 `CSSMERR_TP_NOT_TRUSTED`）。所以对照组需要维护者先把
+  临时证书设为代码签名信任（这是修改信任设置，须维护者本人操作），测完再移除。
+- **前提**：本机钥匙串里没有真实的 Qwen Key 条目（只查了条目是否存在）。
+- **待维护者在机器旁完成**：Gatekeeper 放行流程；钥匙串实验组（A → B 是否弹窗）；
+  对照组（可选）。
+
+**第 3 步进度（2026-11-19）**：
+
+- **签名模式**：
+  - Actions 变量 `MACOS_SIGNING` 由 preflight 解析一次：未设置时为 `adhoc`，其他未知值
+    直接失败；结果作为 `macos_signing` 输出。
+  - macOS 任务按模式只运行对应的步骤，条件全部是精确匹配，不用 `!=` 兜底，避免拼写
+    错误时悄悄构建成 ad-hoc。
+  - ad-hoc 的构建与校验步骤里没有任何 Apple secret。Developer ID 的步骤保持原样，只是
+    加了条件。
+- **preflight**：更新签名私钥始终必需；Apple secret 只在 `developer-id` 下必需。
+  `release-credential-readiness.yml` 固定为 `developer-id`，仍要求全部 Apple secret。
+- **staging 版本号**：
+  - `version` 输入只在 preflight 读取一次（经环境变量），解析校验后作为 `version` 输出。
+  - Windows 与 macOS 各自把同一个版本写进 overlay
+    `src-tauri/tauri.staging-version.conf.json`（已加入 `.gitignore`）。
+  - Release 名称、正文与最终的 `--expect-version` 都用这一个值。
+  - 已核对 tauri-action v1 源码：`args` 里的 `--config` 会参与版本解析，资源命名与
+    `latest.json` 用的是覆盖后的版本。
+- **staging 渠道**：staging 的三个构建都合并 `tauri.github-staging.conf.json`；
+  production 流程里不出现。
+- **测试**：
+  - 工作流契约测试从 17 条增加到 24 条，包括实际运行 preflight 脚本的测试（Windows 上
+    跳过）。
+  - 注入 5 种典型错误，全部被测试发现：Apple 步骤没加条件、ad-hoc 步骤混入 Apple
+    secret、Windows 构建漏掉版本 overlay、版本输入被拼进 shell、用 `!=` 兜底。
+  - release-contract 121 条、前端 397 条全部通过。
+- **未验证**：还没有在 GitHub 上实际运行（等第 5、6 步）。`RELEASING.md` 与
+  `TESTING-UPDATES.md` 对发布流程的整体描述仍按 Developer ID 写，第 4 步更新。
+- **已知取舍**：ad-hoc 模式下 tauri-action 在同一步里构建并上传，签名校验在上传之后。
+  校验失败时工作流失败、最终校验不会运行，草稿也不会被发布；staging 期间测试者仍要
+  等全部任务变绿再检查更新，与现有规则相同。
+
+**第 4 步进度（2026-11-19）**：
+
+- **`RELEASING.md`**：
+  - 开头改为按两种签名模式描述，并新增 “macOS signing modes” 一节：对照表、ad-hoc
+    的代价，以及以后切换到 Developer ID 的步骤；写明 Developer ID 尚未用真实凭据验证。
+  - 一次性设置写明 ad-hoc 只需要第 1–3 步的更新签名私钥，Apple 的第 4–6 步只用于
+    `developer-id`。
+  - 发布闸门图按模式写。
+- **`TESTING-UPDATES.md`**：
+  - 第 3 层：默认只需要更新签名私钥；说明 `version` 输入与 staging 渠道。
+  - 新增 macOS 第 4 层真实升级步骤：两次 staging 运行、用浏览器下载、Gatekeeper
+    放行、在 app 内更新，以及更新后的检查项。
+  - Windows 第 4 层第 2 步改用 `version` 输入，不必提交版本号。
+  - 就绪清单新增第 13 项（ad-hoc 客户端的真实升级）。
+- **README（中英）**：新增 macOS 安装步骤：下载 DMG、拖进“应用程序”、按系统版本
+  放行首次启动、`xattr` 备选命令、自动更新的前提；另附“为什么没有签名”的说明，
+  包括更新后钥匙串可能询问一次。说明可用性的那句仍写“还没有随正式版发布”。
+- **`docs/release-notes/README.md`**：要求第一个包含 macOS 的正式版 release notes 用
+  en/zh/ja 三语写安装步骤。
+- **`MACOS-DEVELOPMENT-HANDOFF.md`**：与 CI 一致的本地构建命令改为 ad-hoc 版本。
+- **待定**：
+  - README 中 macOS 15 及以上放行步骤的按钮文字（“完成”“仍要打开”），以维护者在
+    macOS 26.5.1 上手动检查看到的为准。
+  - 钥匙串那一句要按第 1 步实验的实际结果调整。
+- **M6 时要做**：README 顶部的平台状态，以及中英两处“还没有随正式版发布”，改为
+  已发布；写第一个 macOS 正式版的三语 release notes。
+- **验证**：
+  - release-contract 121 条全部通过。
+  - 前端测试第一次运行有 1 条失败，当时机器负载约 60，没有记下是哪一条；之后连续 4 次
+    397 条全部通过。没有任何前端测试读取这些文档。
 
 ## 5. 总体技术方案
 

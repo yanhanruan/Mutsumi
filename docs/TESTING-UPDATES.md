@@ -253,8 +253,9 @@ against a real binary, which no mock can.
 
 ## Layer 3 — GitHub staging release + asset verification
 
-Before the first staging run, configure the seven required updater/Apple
-secrets described in [`RELEASING.md`](RELEASING.md), then run the manual
+The default ad-hoc staging run needs only the updater signing key described in
+[`RELEASING.md`](RELEASING.md). For the developer-id mode, first configure the
+seven required updater/Apple secrets, then run the manual
 **release-credential-readiness** workflow. That check has only `contents: read`:
 it proves the updater private key matches the committed public key, exercises a
 disposable Developer ID signature, and authenticates through a read-only
@@ -263,18 +264,27 @@ anything for notarization. A green readiness run proves credentials, not the
 signed Mutsumi bundle; continue with staging for the end-to-end gate.
 
 Run the **staging-release** workflow (GitHub → Actions → staging-release →
-*Run workflow*, choosing any branch). It:
+*Run workflow*, choosing any branch and, optionally, a `version`). The
+`version` input (plain `X.Y.Z`; empty = the committed version) overrides the
+version of that run only, without a commit, which is how two runs produce an
+old and a new client for Layer 4. It:
 
-1. runs a structural preflight for the updater and Apple release secrets before
-   creating or mutating a GitHub Release; certificate/password validity,
-   signing identity and notarization are still proven later on the macOS runner;
+1. resolves and validates the run's version and the macOS signing mode
+   (`MACOS_SIGNING`), and structurally checks the secrets that mode needs,
+   before creating or mutating a GitHub Release; in developer-id mode
+   certificate/password validity, signing identity and notarization are still
+   proven later on the macOS runner;
 2. runs the unit tests, then builds and updater-signs Windows with the
    **production** key, creates the
    rolling **`staging` prerelease**, and passes its release ID to the macOS job.
    This prerelease never resolves through `releases/latest/download/…`, so it
-   cannot leak to production clients;
-3. builds one `universal-apple-darwin` app/DMG, signs it with Developer ID,
-   notarizes/staples the app and uploads initial assets through Tauri. An
+   cannot leak to production clients. Both platform builds merge
+   `tauri.github-staging.conf.json` and the run's version overlay, so a client
+   installed from staging checks the staging manifest, never production;
+3. builds one `universal-apple-darwin` app/DMG. In the default ad-hoc mode it is
+   ad-hoc signed, uploaded with its updater archive and checked by the `adhoc`
+   bundle gate. In developer-id mode it is signed with Developer ID, the app is
+   notarized/stapled and initial assets are uploaded through Tauri. An
    explicit outer-DMG submission then waits for `Accepted`, staples and
    validates the DMG ticket, and runs the full signed bundle gate. Only after
    that gate passes does the workflow replace the initial DMG in the same
@@ -300,17 +310,19 @@ verify job is green; this channel is isolated from production clients. Reset
 errors are no longer treated as “not found”, and the final job also requires the
 rolling `staging` tag to resolve to the workflow source SHA.
 
-The macOS package itself has a separate bundle contract. Unsigned desktop CI
-runs `scripts/verify-macos-bundle.mjs --mode unsigned` to check the universal
-architectures, minimum OS, bundle metadata and DMG integrity. Signed staging and
-production jobs invoke `--mode signed`, adding Developer ID, hardened-runtime,
-timestamp, entitlement, Gatekeeper and stapled-notarization checks. The
-macOS-only identifier is now
-frozen as `io.github.yanhanruan.mutsumi`; signed mode must require that exact
-value while the Windows base identifier and data namespace remain unchanged.
-The wiring and pure contracts are automated, but the signed positive case stays
-pending until the Apple secrets are installed and a credentialed staging run
-passes; unsigned CI is not a substitute.
+The macOS package itself has a separate bundle contract. Desktop CI builds the
+same ad-hoc signed universal bundle as the default release path and runs
+`scripts/verify-macos-bundle.mjs --mode adhoc` to check the universal
+architectures, minimum OS, bundle metadata, DMG integrity and the whole-bundle
+ad-hoc signature (sealed resources, hardened runtime, frozen identifier, no
+Team ID). Staging and production run the same `--mode adhoc` gate by default;
+in developer-id mode they invoke `--mode signed` instead, adding Developer ID,
+hardened-runtime, timestamp, entitlement, Gatekeeper and stapled-notarization
+checks. The macOS-only identifier is frozen as `io.github.yanhanruan.mutsumi`;
+both modes require that exact value while the Windows base identifier and data
+namespace remain unchanged. The wiring and pure contracts are automated, but
+the signed positive case stays pending until the Apple secrets are installed
+and a credentialed staging run passes; ad-hoc CI is not a substitute.
 
 The production post-publish healer ignores this prerelease. The rolling channel
 must remain attached to the literal `staging` tag rather than being rebound to
@@ -338,9 +350,10 @@ Runbook:
 
    Install it and confirm **About** shows v1.4.0.
 
-2. **Publish the "new" version to staging**: on a branch, `npm run release
-   1.5.0`, commit, push, and dispatch the **staging-release** workflow on that
-   branch. Wait for it to pass (including the asset verification step).
+2. **Publish the "new" version to staging**: dispatch the **staging-release**
+   workflow with `version` = `1.5.0` (no commit needed; alternatively bump with
+   `npm run release 1.5.0` on a branch and dispatch without the input). Wait
+   for it to pass (including the asset verification step).
 
 3. **Upgrade for real**: launch the old client → **About → Check for
    updates** → the pop-up offers v1.5.0 with the staging notes → *Update now*
@@ -353,6 +366,38 @@ Runbook:
 Passing this once per release train (and re-running Layer 2's `bad-signature`
 whenever the updater config changes) is the readiness bar.
 
+### macOS: real upgrade of an ad-hoc client
+
+The same finish line on macOS, from two staging runs. No local build or
+production key is involved, because staging builds already point at the
+staging channel. Use a Mac where no other Mutsumi build is running (dev builds
+share the bundle identifier and the single-instance lock) and nothing is
+installed at `/Applications/mutsumi.app`.
+
+1. **Old client**: dispatch **staging-release** with `version` = A (for
+   example the next planned version) and wait until every job is green.
+2. **Install it the way users will**: download the DMG from the staging
+   release page with a browser, so it carries the quarantine flag. Open it,
+   drag **mutsumi** into Applications and open it from there. Gatekeeper
+   blocks the first launch; approve it in **System Settings → Privacy &
+   Security → Open Anyway** (macOS 15+) or with Control-click → **Open**
+   (macOS 13–14), and record the exact dialogs. Confirm **About** shows A, the
+   pet runs, and the music panel shows a playing track (the MediaRemote adapter
+   is staged from a genuinely quarantined bundle). Optionally save a test Qwen
+   API key in Settings.
+3. **New version**: dispatch **staging-release** again with `version` = B > A
+   and wait until every job is green.
+4. **Upgrade for real**: in the installed client, **About → Check for
+   updates** → the pop-up offers B → *Update now* → the app relaunches.
+5. **Assert**: About shows B; the relaunch shows no Gatekeeper prompt;
+   `xattr -p com.apple.quarantine /Applications/mutsumi.app` reports no such
+   attribute; the music panel still works. If a Qwen key was saved, record
+   whether macOS asked for Keychain access (expected once per update with
+   ad-hoc signing). Optionally exercise the Intel slice by launching with
+   `open --arch x86_64 /Applications/mutsumi.app` before step 4.
+6. Record the OS version, architecture, both versions and the observations in
+   `docs/MACOS-ADAPTATION-PLAN.md` (M4).
+
 ---
 
 ## Release-readiness checklist
@@ -363,14 +408,15 @@ whenever the updater config changes) is the readiness bar.
 | 2 | Full Windows update flow works against a local server | Layer 2 scenarios `ok` + failures |
 | 3 | CI can create a staging release | `staging-release.yml` |
 | 4 | Release asset completeness is verified | `verify-release-assets.mjs` (both workflows) |
-| 5 | An old Windows client really upgrades | Layer 4 runbook |
+| 5 | An old Windows client really upgrades | Layer 4 Windows runbook |
 | 6 | Invalid signatures are rejected | Layer 2 `bad-signature` |
 | 7 | Download failures never display as success | Layer 1 reducer + Layer 2 `interrupt` |
 | 8 | Incomplete or signature-mismatched `latest.json` can't ship a broken update | pure contract tests + `verify-release-assets.mjs` |
 | 9 | A Windows smoke test has run | Layer 4, step 3–4 |
-| 10 | The unsigned macOS universal app/DMG satisfies its bundle contract | `desktop-ci.yml` + `verify-macos-bundle.mjs --mode unsigned` |
-| 11 | A signed macOS app/DMG passes Developer ID, Gatekeeper and stapling checks | Pending first credentialed staging run; workflow invokes `verify-macos-bundle.mjs --mode signed` |
-| 12 | One manifest safely contains Windows and both universal macOS updater entries | Workflow contract tests + final `--require-macos-universal` release gate; credentialed run pending |
+| 10 | The ad-hoc signed macOS universal app/DMG satisfies its bundle contract | `desktop-ci.yml` + `verify-macos-bundle.mjs --mode adhoc` |
+| 11 | A Developer ID macOS app/DMG passes Developer ID, Gatekeeper and stapling checks | developer-id mode only; pending real credentials and a staging run (`verify-macos-bundle.mjs --mode signed`) |
+| 12 | One manifest safely contains Windows and both universal macOS updater entries | Workflow contract tests + final `--require-macos-universal` release gate; first real staging run pending |
+| 13 | An ad-hoc macOS client installed from a GitHub download really upgrades | Layer 4 macOS runbook (M4 step 6, pending) |
 
 The production flow in [`RELEASING.md`](RELEASING.md) enforces the gate:
 releases are created as **drafts**, verified automatically, smoke-tested via
