@@ -19,4 +19,21 @@ Two rules that exist because we got burned:
   directory (the old root `RELEASE_NOTES_v1.5.0.md`) is wired to nothing and
   will drift from what users actually see.
 
+## The first release that ships macOS
+
+The macOS DMG is ad-hoc signed and not notarized, so Gatekeeper blocks its
+first launch. The notes of the first release that includes it must therefore
+carry the install steps in **all three languages** (en / zh / ja), not just
+zh + en:
+
+- drag **mutsumi** into Applications and run it from there (not from the DMG
+  or Downloads, or updates fail);
+- approve the first launch: System Settings → Privacy & Security → Open Anyway
+  on macOS 15+, Control-click → Open on macOS 13–14;
+- one sentence on why it is unsigned (no paid Apple Developer account), and
+  that each update may ask once for Keychain access if a Qwen API key is saved.
+
+Link the README's macOS install section for the full steps. Later releases only
+need a one-line pointer to it.
+
 See [`docs/RELEASING.md`](../RELEASING.md) for the full release ritual.

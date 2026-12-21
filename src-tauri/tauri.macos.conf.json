@@ -1,0 +1,17 @@
+{
+  "identifier": "io.github.yanhanruan.mutsumi",
+  "bundle": {
+    "targets": ["app", "dmg"],
+    "resources": {
+      "vendor/mediaremote-adapter/bin/mediaremote-adapter.pl": "mediaremote/mediaremote-adapter.pl",
+      "macos/media-sources.pl": "mediaremote/media-sources.pl",
+      "vendor/mediaremote-adapter/LICENSE": "mediaremote/LICENSE"
+    },
+    "macOS": {
+      "hardenedRuntime": true,
+      "signingIdentity": "-",
+      "minimumSystemVersion": "13.0",
+      "frameworks": ["gen/mediaremote/MediaRemoteAdapter.framework"]
+    }
+  }
+}

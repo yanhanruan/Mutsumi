@@ -12,9 +12,9 @@ dist-ssr/
 
 # Rust / Tauri
 src-tauri/target/
-src-tauri/Cargo.lock
 src-tauri/WixTools/
 src-tauri/gen/schemas/
+src-tauri/gen/mediaremote/
 
 # IDE
 .vscode/*
@@ -58,3 +58,6 @@ scripts/fake-update-dist/
 # tauri-build hard-requires icons/icon.ico for the Windows resource file.
 /src-tauri/icons/android/
 /src-tauri/icons/ios/
+
+# Generated per staging run by scripts/resolve-release-version.mjs
+src-tauri/tauri.staging-version.conf.json
